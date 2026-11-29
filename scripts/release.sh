@@ -13,7 +13,7 @@ out="$here/release"
 stage="$(mktemp -d)"
 mkdir -p "$stage/LS-Deck/dist" "$out"
 cp dist/index.js "$stage/LS-Deck/dist/"
-cp -r bin main.py plugin.json package.json LICENSE README.md THIRD_PARTY.md "$stage/LS-Deck/"
+cp -r bin main.py plugin.json package.json LICENSE licenses README.md THIRD_PARTY.md "$stage/LS-Deck/"
 rm -f "$out/LS-Deck.zip"
 (cd "$stage" && zip -qr "$out/LS-Deck.zip" LS-Deck)
 rm -rf "$stage"

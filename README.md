@@ -106,8 +106,19 @@ Press **Remove from all games** first: it removes the launch options. Then unins
 Needs git, curl, xz, Python 3, glslangValidator, CMake, Ninja, a C++20 compiler with 32-bit support
 (e.g. `g++-multilib`), X11/XCB headers, Node.js and pnpm.
 
+## Credits
+
+- [MAKO Renderer](https://github.com/eugeniosegala/MAKO) by Eugenio Segala and contributors, built on
+  PancakeTAS's [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk) – the engine (GPL-3.0-or-later)
+- [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) by THS – LSFG and LS1
+  (not included; your own copy is used)
+- AMD FidelityFX Super Resolution 1 – Advanced Micro Devices, Inc. (MIT)
+- [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader), its plugin template and
+  `@decky/api` – Steam Deck Homebrew
+- [React Icons](https://github.com/react-icons/react-icons) with Google's Material Design icons
+
 ## License
 
 The plugin's own code is BSD-3-Clause, see [LICENSE](LICENSE). The bundled engine (`bin/engine`) is a
 modified MAKO Renderer and stays under **GPL-3.0-or-later**; its source is MAKO's `render-v5.0.0` tag plus
-`patches/mako-5.0.0-fsr1.patch` in this repository. Third-party notices in [THIRD_PARTY.md](THIRD_PARTY.md).
+`patches/mako-5.0.0-fsr1.patch` in this repository. Third-party notices in [THIRD_PARTY.md](THIRD_PARTY.md), licence texts in `licenses/`.
