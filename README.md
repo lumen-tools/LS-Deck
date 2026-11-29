@@ -114,8 +114,8 @@ Needs git, curl, xz, Python 3, glslangValidator, CMake, Ninja, a C++20 compiler 
   (not included; your own copy is used)
 - AMD FidelityFX Super Resolution 1 – Advanced Micro Devices, Inc. (MIT)
 - [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader), its plugin template and
-  `@decky/api` – Steam Deck Homebrew
-- [React Icons](https://github.com/react-icons/react-icons) with Google's Material Design icons
+  `@decky/api` – Steam Deck Homebrew (BSD-3-Clause, LGPL-2.1)
+- [React Icons](https://github.com/react-icons/react-icons) (MIT) with Google's Material Design icons (Apache-2.0)
 
 ## License
 
