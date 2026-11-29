@@ -15,6 +15,10 @@
   `mako-launch` and the Vulkan layer manifests unmodified from the release archive
   `MAKO-Renderer-v5.0.0-linux.tar.xz`
   (SHA-256 `c59eda9681aab614474fc74a99194fe6445190fcea500eed89367e09b299fb9f`).
+- MAKO Renderer descends from PancakeTAS's lsfg-vk version 2 (GPL-3.0-or-later,
+  https://github.com/PancakeTAS/lsfg-vk); the copyright in those parts remains with the lsfg-vk
+  authors. MAKO's notices list all incorporated work (lsfg-vk, toml++, a UTF-8 decoder by Bjoern
+  Hoehrmann, Steam Deck Homebrew components) in `bin/engine/licenses/MAKO-LICENSE.md`.
 - Corresponding source: MAKO's tag `render-v5.0.0` (commit
   `61f9dc4dca37bdd46bf3c7d0c833ee5301bc8e9b`) plus the patch above.
 
@@ -30,7 +34,23 @@ with or endorsed by AMD.
 Not included. The LSFG and LS1 models are loaded at runtime from the user's own installation of
 Lossless Scaling (THS) from Steam. Users are responsible for complying with the terms of their copy.
 
-## Decky libraries
+## Decky plugin template
 
-`@decky/ui`, `@decky/api` (LGPL-2.1), `react-icons` (MIT) and `tslib` (0BSD) are bundled into
-`dist/index.js` by the build.
+The plugin started from Steam Deck Homebrew's decky-plugin-template
+(https://github.com/SteamDeckHomebrew/decky-plugin-template; `decky.pyi`, the build setup):
+BSD 3-Clause License, Copyright (c) 2022-2024, Steam Deck Homebrew. The notice is kept in `LICENSE`.
+
+## Frontend (`dist/index.js`)
+
+Built with the Decky plugin tooling. Parts of two libraries are bundled into the unminified
+`dist/index.js`; their licence texts ship in `licenses/`:
+
+- **@decky/api** (Steam Deck Homebrew), the small loader interface: GNU Lesser General Public
+  License 2.1 (`licenses/LGPL-2.1.txt`). Source: https://github.com/SteamDeckHomebrew/loader-api.
+  It is bundled unmodified and can be replaced in the readable bundle.
+- **React Icons** (Copyright 2018 kamijin_fanta), MIT License (`licenses/react-icons-LICENSE.txt`).
+  Source: https://github.com/react-icons/react-icons.
+- The icon **`MdAutoAwesomeMotion`** is from Google's **Material Design icons**, Copyright Google LLC, Apache
+  License 2.0 (`licenses/Apache-2.0.txt`). Source: https://github.com/google/material-design-icons.
+
+**@decky/ui** is not bundled: Decky Loader provides it at runtime.
