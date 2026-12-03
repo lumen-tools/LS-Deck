@@ -844,6 +844,10 @@ def _read_log(appid: str) -> dict:
             out["problem"] = line.strip()[:240]
     out["suspended"] = suspended
     out["steam_limit"] = steam_limit_fps(cycle_ms, refresh_hz, peak_hz)
+    out["refresh_hz"] = refresh_hz or 0  # the refresh rate gamescope reports, 0 if unknown
+    hz = refresh_hz or REFRESH
+    # Steam's frame limit alone: a refresh cycle longer than the display's (a lower refresh rate is not a limit)
+    out["steam_cycle_limit"] = round(1000.0 / cycle_ms) if cycle_ms and cycle_ms > 1.05 * 1000.0 / hz else 0
     if presents:
         _end_ms, calls, interval = max(presents.values(), key=lambda v: (v[1], v[0]))
         out["real_fps"] = round(1000.0 / interval) if interval > 0 else 0
@@ -930,6 +934,8 @@ def live_status(appid: str, changed: float = 0, compare: bool = False) -> dict:
             out["menu_pause"] = bool(log.get("suspended"))
             out["steam_limit"] = log.get("steam_limit", 0)
             out["panel_hz"] = REFRESH
+            out["refresh_hz"] = log.get("refresh_hz", 0)
+            out["steam_cycle_limit"] = log.get("steam_cycle_limit", 0)
             plan = log.get("plan")
             if out["adaptive"] and plan:
                 target = plan["target"] or out["target"] or 60
