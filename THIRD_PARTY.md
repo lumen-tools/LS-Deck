@@ -22,6 +22,15 @@
 - Corresponding source: MAKO's tag `render-v5.0.0` (commit
   `61f9dc4dca37bdd46bf3c7d0c833ee5301bc8e9b`) plus the patch above.
 
+## Steadyframe Limiter's pacer (in the bundled layer)
+
+The real frames are paced by the pacer of Steadyframe Limiter
+(https://github.com/lumen-tools/Steadyframe-Limiter, `core/include/steadyframe/pacer.hpp` and
+`vblank.hpp`, copied into the MAKO patch as `engine/mako-render/src/steadyframe/`). Its core may be
+used under the MIT License; the licence text is in the patch (`src/steadyframe/LICENSE-MIT`).
+
+- Steadyframe Limiter core: MIT License, Copyright (c) 2026 lumen-tools
+
 ## AMD FidelityFX Super Resolution 1
 
 `ffx_a.h` and `ffx_fsr1.h` (FSR 1 v1.20210629) are included in the patch above: MIT License,

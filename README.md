@@ -39,24 +39,31 @@ As in Lossless Scaling's *Frame Generation* panel:
 | Performance | on | the lighter LSFG model, recommended on the Deck |
 | Frame Rate Limit | 30 (LCD), 45 (OLED) | Fixed mode only, not in Lossless Scaling: limits the game's real frames, see below |
 
-**Frame Rate Limit:** Steam's frame limit acts after frame generation, so it cannot hold the game's real
-frames. In *Fixed* mode the plugin's own limit does that: on the Deck's screen (no VRR) it keeps real
-frames × multiplier at the refresh rate (30 × 2 = 60 on the LCD, 45 × 2 = 90 on the OLED). More real frames
-than that only pile up in front of the screen and add latency. Leave Steam's limit at the refresh rate.
-*Adaptive* lets the game run free below the target and fills in frames up to it, as Lossless Scaling does; a game that runs faster is held at the target, so frames cannot pile up.
+**Frame Rate Limit:** in *Fixed* mode the plugin holds the game's real frames: on the Deck's screen (no VRR)
+real frames × multiplier should match the refresh rate (30 × 2 = 60 on the LCD, 45 × 2 = 90 on the OLED).
+More real frames than that only pile up in front of the screen and add latency. *Adaptive* lets the game run
+free below the target and fills in frames up to it, as Lossless Scaling does; a game that runs faster is held
+at the target, so frames cannot pile up.
 
-**Which frame limit to use**
+The limiter is the pacer of [Steadyframe Limiter](https://github.com/lumen-tools/Steadyframe-Limiter) inside
+MAKO: an absolute schedule with a precise wake-up, lined up with the display's refreshes, so every real and
+generated frame stays on screen equally long (a flat frame time graph).
+
+**Steam's frame limit must be off** (*Disable Frame Limit*, … → Performance). It counts the frames on screen,
+generated ones included, so it would cut frame generation and work against the plugin's limit. While it is on,
+frame generation and the limit pause in that game (the settings stay) and a red warning says so. Steam then
+only sets the refresh rate: if it does not fit the frames on screen, the plugin offers the fitting one with one
+click (*Set Refresh Rate to 60 Hz*), saved in the Steam profile the game uses.
 
 | You use | Limit with | Steam's frame limit |
 |---|---|---|
-| Scaling only (or nothing) | Steam's frame limit | as you like |
-| Frame generation, with or without scaling | the plugin's limit (*Frame Rate Limit*; Adaptive: *Target*) | at the refresh rate (60 LCD, 90 OLED) or off |
-| A/B: real frames against frame generation | *Compare* | at the refresh rate or off |
+| Frame generation, with or without scaling | the plugin's limit (*Frame Rate Limit*; Adaptive: *Target*) | off |
+| A/B: real frames against frame generation | *Compare* | off |
+| Scaling only (or nothing) | Steadyframe Limiter or Steam's frame limit | as you like |
 
-With frame generation, Steam's limit counts the frames on screen, generated ones included, so it would
-cut frame generation instead of holding the real frames. The live status warns while frame generation runs and Steam's
-limit is set below the refresh rate. Steam's limit works at every value without frame generation, also at
-40 FPS on the LCD, where Steam lowers the screen to 40 Hz.
+**With the other lumen-tools plugins:** Steadyframe Limiter, Decky Smooth Frames and DeckGlass tell each other
+what they do in which game (`~/.local/share/lumen-tools/deck`). Where LS Deck generates frames it also limits
+them, and Steadyframe Limiter steps back in that game; with frame generation off, Steadyframe limits as usual.
 
 ### Scaling
 
@@ -79,9 +86,10 @@ on the Deck or is set automatically.
 ## How it works
 
 The Vulkan part is the [MAKO Renderer](https://github.com/eugeniosegala/MAKO) layer (GPL-3.0-or-later),
-which loads LSFG and LS1 from your Lossless Scaling installation. The plugin builds it from source with three
+which loads LSFG and LS1 from your Lossless Scaling installation. The plugin builds it from source with four
 changes: MAKO's own scaler is replaced by AMD FidelityFX Super Resolution 1, Steam's frame limit works
-while scaling, and *Compare* keeps the limit while frame generation is off
+while scaling, *Compare* keeps the limit while frame generation is off, and the real frames are paced by
+Steadyframe Limiter's pacer (MIT, `src/steadyframe/` in the patch)
 (`patches/mako-5.0.0-fsr1.patch`, `scripts/build-engine.sh`). MAKO's own frame generation model and its
 UI are not included. It is installed into `~/.local/share/ls-deck` and only loaded for games where you
 switch it on, through the launch option the plugin sets:
@@ -113,6 +121,7 @@ Needs git, curl, xz, Python 3, glslangValidator, CMake, Ninja, a C++20 compiler 
 - [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) by THS – LSFG and LS1
   (not included; your own copy is used)
 - AMD FidelityFX Super Resolution 1 – Advanced Micro Devices, Inc. (MIT)
+- [Steadyframe Limiter](https://github.com/lumen-tools/Steadyframe-Limiter)'s pacer – lumen-tools (MIT)
 - [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader), its plugin template and
   `@decky/api` – Steam Deck Homebrew
 - [React Icons](https://github.com/react-icons/react-icons) with Google's Material Design icons

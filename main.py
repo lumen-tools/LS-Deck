@@ -33,6 +33,135 @@ import time
 
 import decky
 
+# --- lumen-tools shared status (begin) ---
+# The Decky plugins by lumen-tools (Steadyframe Limiter, Decky Smooth Frames, LS Deck, DeckGlass)
+# tell each other what they do in which game, so that nothing runs twice. Every plugin writes
+# ~/.local/share/lumen-tools/deck/<plugin>.json and reads the files of the others:
+#   {"plugin": "ls-deck", "name": "LS Deck", "time": <seconds since 1970>,
+#    "games": {"<appid>": {"frame_generation": true, "limit": 30, "output": 60, "scaling": false}}, ...}
+# "limit": the plugin holds this game's real frames at that rate (0: it does not limit them);
+# "output": frames per second on screen. A file older than SHARED_MAX_AGE seconds belongs to a
+# plugin that is not running and is ignored. This block is the same in every plugin.
+import json as _json
+
+SHARED_DIR = os.path.join(decky.DECKY_USER_HOME, ".local", "share", "lumen-tools", "deck")
+SHARED_MAX_AGE = 30  # seconds; every plugin rewrites its file at least every 10 seconds
+
+
+def shared_write(plugin, name, games, **extra):
+    data = {"plugin": plugin, "name": name, "time": int(time.time()), "games": games, **extra}
+    path = os.path.join(SHARED_DIR, plugin + ".json")
+    os.makedirs(SHARED_DIR, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        _json.dump(data, fh)
+    if os.geteuid() == 0:  # Decky may run the backend as root: the files belong to the user
+        st = os.stat(decky.DECKY_USER_HOME)
+        for p in (os.path.dirname(SHARED_DIR), SHARED_DIR, tmp):
+            try:
+                os.chown(p, st.st_uid, st.st_gid)
+            except OSError:
+                pass
+    os.replace(tmp, path)
+
+
+def shared_read(own):
+    """The files of the other plugins that are running now."""
+    out = []
+    try:
+        names = os.listdir(SHARED_DIR)
+    except OSError:
+        return out
+    for f in names:
+        if not f.endswith(".json") or f == own + ".json":
+            continue
+        try:
+            with open(os.path.join(SHARED_DIR, f), encoding="utf-8") as fh:
+                data = _json.load(fh)
+            if time.time() - float(data.get("time", 0)) < SHARED_MAX_AGE and isinstance(data.get("games"), dict):
+                out.append(data)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+    return out
+
+
+def shared_game(own, appid):
+    """What the other running plugins do in this game: [{"plugin", "name", "frame_generation", "limit", ...}]."""
+    out = []
+    for data in shared_read(own):
+        g = data["games"].get(str(appid))
+        if isinstance(g, dict):
+            out.append({"plugin": data.get("plugin", ""), "name": data.get("name", ""), **g})
+    return out
+
+
+def shared_remove(plugin):
+    try:
+        os.remove(os.path.join(SHARED_DIR, plugin + ".json"))
+    except OSError:
+        pass
+
+# Anti-cheat: a game whose folder holds EasyAntiCheat, BattlEye or similar files gets a hint in the
+# plugins (Vulkan layers like these are common on Linux, but no anti-cheat promises to allow them).
+ANTI_CHEAT_MARKERS = ("easyanticheat", "battleye", "beservice.exe", "beservice_x64.exe", "start_protected_game.exe",
+                      "eaanticheat.gameservicelauncher.exe", "anticheat", "nprotect", "xigncode", "gameguard", "vgk.sys",
+                      "mhypbase.dll")
+_STEAM_ROOTS = (os.path.join(decky.DECKY_USER_HOME, ".local", "share", "Steam"),
+                os.path.join(decky.DECKY_USER_HOME, ".steam", "steam"))
+_anti_cheat_cache = {}
+
+
+def steam_install_dir(appid):
+    """The folder a Steam game is installed in (from the Steam libraries' appmanifest files), or None."""
+    libraries = []
+    for root in _STEAM_ROOTS:
+        try:
+            with open(os.path.join(root, "steamapps", "libraryfolders.vdf"), encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    parts = line.strip().split('"')
+                    if len(parts) >= 4 and parts[1].lower() == "path":
+                        libraries.append(parts[3].replace("\\\\", "\\"))
+        except OSError:
+            pass
+        libraries.append(root)
+    seen = set()
+    for lib in libraries:
+        real = os.path.realpath(lib)
+        if real in seen:
+            continue
+        seen.add(real)
+        try:
+            with open(os.path.join(lib, "steamapps", f"appmanifest_{int(appid)}.acf"), encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    parts = line.strip().split('"')
+                    if len(parts) >= 4 and parts[1].lower() == "installdir":
+                        path = os.path.join(lib, "steamapps", "common", parts[3])
+                        return path if os.path.isdir(path) else None
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def has_anti_cheat(appid):
+    """True if the game's folder (up to 3 levels deep) holds files of a known anti-cheat."""
+    appid = str(appid)
+    hit = _anti_cheat_cache.get(appid)
+    if hit and time.time() - hit[1] < 60:  # looked up at most once a minute per game
+        return hit[0]
+    found = False
+    top = steam_install_dir(appid)
+    if top:
+        base = top.rstrip(os.sep).count(os.sep)
+        for root, dirs, files in os.walk(top):
+            if root.count(os.sep) - base >= 3:
+                dirs[:] = []
+            if any(n.lower() in ANTI_CHEAT_MARKERS for n in dirs + files):
+                found = True
+                break
+    _anti_cheat_cache[appid] = (found, time.time())
+    return found
+# --- lumen-tools shared status (end) ---
+
 PLUGIN_NAME = "LS Deck"
 BUNDLE_DIR = os.path.join(decky.DECKY_PLUGIN_DIR, "bin", "engine")  # shipped inside the plugin ZIP
 
@@ -229,10 +358,11 @@ def compare_possible(game: dict) -> bool:
     return bool(game["enabled"] and p["fg"] == "lsfg" and (p["mode"] == "adaptive" or p["limit"] > 0))
 
 
-def profile_to_toml(appid: str, game: dict, dll_found: bool = True, compare: bool = False) -> str:
+def profile_to_toml(appid: str, game: dict, dll_found: bool = True, compare: bool = False, paused: bool = False) -> str:
     p = sanitize_profile(game["profile"])
     adaptive = p["mode"] == "adaptive"
-    fg = game["enabled"] and p["fg"] == "lsfg"
+    # paused: Steam's own frame limit is on, frame generation and the limit wait until it is off
+    fg = game["enabled"] and p["fg"] == "lsfg" and not paused
     compare = compare and fg
     lines = [
         "[[profile]]",
@@ -277,6 +407,9 @@ class Store:
         self.data = {"games": {}}
         # Compare (A/B): real frames only at the same limit, for the running session only
         self.compare = {}  # appid -> session start
+        # Steam's own frame limit is on for these games (reported by the frontend): frame generation
+        # and the limit pause there, so two limiters never fight; the settings stay
+        self.steam_paused = set()
 
     def compare_active(self, appid: str) -> bool:
         start = self.compare.get(appid)
@@ -335,7 +468,8 @@ class Store:
         if dll:
             parts.append(f"dll = {_toml_str(dll)}")
         for appid, g in sorted(self.data["games"].items()):
-            parts += ["", profile_to_toml(appid, g, bool(dll), self.compare_active(appid)).rstrip("\n")]
+            parts += ["", profile_to_toml(appid, g, bool(dll), self.compare_active(appid),
+                                          appid in self.steam_paused).rstrip("\n")]
         _write_if_changed(CONF_PATH, ("\n".join(parts) + "\n").encode("utf-8"))
         os.makedirs(GAMES_DIR, exist_ok=True)
         for appid, g in self.data["games"].items():
@@ -343,6 +477,54 @@ class Store:
         for name in os.listdir(GAMES_DIR):
             if name.isdigit() and name not in self.data["games"]:
                 _write_if_changed(os.path.join(GAMES_DIR, name), b"0\n")
+        self.tell_others()
+
+    def tell_others(self):
+        """LS Deck's part of the shared status: where it generates frames and holds the real ones."""
+        games = {}
+        for appid, g in self.data["games"].items():
+            if not g["enabled"]:
+                continue
+            p = g["profile"]
+            fg = p["fg"] == "lsfg" and appid not in self.steam_paused
+            compare = fg and self.compare_active(appid)
+            adaptive = p["mode"] == "adaptive"
+            limit = (p["target"] if adaptive else p["limit"]) if fg else 0
+            output = limit if compare or adaptive else limit * p["multiplier"]
+            games[appid] = {"frame_generation": fg and not compare, "limit": limit, "output": output,
+                            "scaling": p["scaling"] != "off"}
+        try:
+            shared_write("ls-deck", "LS Deck", games)
+        except OSError as err:
+            decky.logger.error(f"shared status: {err}")
+
+
+def external_display() -> bool:
+    """True while an external display is connected (the Deck then shows games there)."""
+    try:
+        for name in os.listdir("/sys/class/drm"):
+            if "-" not in name or "eDP" in name or "Writeback" in name:
+                continue
+            with open(os.path.join("/sys/class/drm", name, "status"), encoding="utf-8") as fh:
+                if fh.read().strip() == "connected":
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def steadyframe_limit(appid: str) -> int:
+    """The frame rate Steadyframe Limiter holds this game at while LS Deck does not limit it (0: none)."""
+    for data in shared_read("ls-deck"):
+        if data.get("plugin") != "steadyframe":
+            continue
+        g = data["games"].get(str(appid))
+        src = g if isinstance(g, dict) else data.get("global") if isinstance(data.get("global"), dict) else {}
+        try:
+            return int(round(float(src.get("limit") or 0)))
+        except (TypeError, ValueError):
+            return 0
+    return 0
 
 
 WRAPPER_TEMPLATE = r"""#!/bin/sh
@@ -765,6 +947,7 @@ class Plugin:
         except Exception as err:  # noqa: BLE001
             decky.logger.error(f"startup write failed: {err}")
         self._trimmer = asyncio.get_running_loop().create_task(self._trim_logs())
+        self._telling = asyncio.get_running_loop().create_task(self._tell())
         decky.logger.info(f"{PLUGIN_NAME} ready")
 
     async def _trim_logs(self):
@@ -774,15 +957,27 @@ class Plugin:
             for appid in list(self.store.data["games"]):
                 await self._run(trim_log, appid)
 
+    async def _tell(self):
+        """The shared status is rewritten every 10 s, so the other plugins see LS Deck runs."""
+        while True:
+            await asyncio.sleep(10)
+            try:
+                await self._run(self.store.tell_others)
+            except Exception as err:  # noqa: BLE001
+                decky.logger.error(f"shared status: {err}")
+
     async def _unload(self):
-        task = getattr(self, "_trimmer", None)
-        if task:
-            task.cancel()
+        for name in ("_trimmer", "_telling"):
+            task = getattr(self, name, None)
+            if task:
+                task.cancel()
+        shared_remove("ls-deck")
 
     async def _uninstall(self):
         # Decky also calls this on updates (the old version is uninstalled before the new one
         # starts), so the settings stay. Only the engine goes; the new version installs it again.
         # Games that still have the launch option start normally: the wrapper then finds no launcher.
+        shared_remove("ls-deck")
         try:
             remove_engine()
         except Exception as err:  # noqa: BLE001
@@ -822,7 +1017,20 @@ class Plugin:
     def _game_view(self, appid: str) -> dict:
         g = self.store.data["games"].get(appid)
         return {"appid": appid, "enabled": bool(g and g["enabled"]), "profile": self.store.effective_profile(appid),
-                "compare": self.store.compare_active(appid)}
+                "compare": self.store.compare_active(appid), "steam_paused": appid in self.store.steam_paused}
+
+    async def set_steam_paused(self, appid, paused: bool) -> dict:
+        """Steam's own frame limit is on (or off again) for this game: frame generation and the limit
+        pause while it is on. MAKO re-reads its configuration, so this applies in a running game."""
+        appid = valid_appid(appid)
+        was = appid in self.store.steam_paused
+        if paused:
+            self.store.steam_paused.add(appid)
+        else:
+            self.store.steam_paused.discard(appid)
+        if was != bool(paused):
+            await self._run(self.store.write_config)
+        return self._game_view(appid)
 
     async def set_compare(self, appid, on: bool) -> dict:
         """Compare (A/B): real frames only at the frame rate limit, for the running session."""
@@ -895,7 +1103,11 @@ class Plugin:
         appid = valid_appid(appid)
         try:
             g = self.store.data["games"].get(appid) or {}
-            return await self._run(live_status, appid, g.get("changed", 0), self.store.compare_active(appid))
+            st = await self._run(live_status, appid, g.get("changed", 0), self.store.compare_active(appid))
+            st["steadyframe_limit"] = await self._run(steadyframe_limit, appid)
+            st["external"] = await self._run(external_display)
+            st["anti_cheat"] = await self._run(has_anti_cheat, appid)
+            return st
         except Exception as err:  # noqa: BLE001
             decky.logger.error(f"live status failed: {err}")
             return {"state": "error", "problem": str(err)}

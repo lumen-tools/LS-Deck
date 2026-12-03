@@ -3,8 +3,9 @@
 # (GPL-3.0-or-later, https://github.com/eugeniosegala/MAKO), modified by lumen-tools
 # (patches/mako-5.0.0-fsr1.patch): its scaler is AMD FidelityFX Super Resolution 1 (EASU + RCAS,
 # MIT) instead of MAKO Scaler, Steam's frame limit is held while MAKO keeps the game off
-# Gamescope's WSI layer, and frame_generation_compare keeps the base frame rate limit while frame
-# generation is off (A/B comparison).
+# Gamescope's WSI layer, frame_generation_compare keeps the base frame rate limit while frame
+# generation is off (A/B comparison), and the real frames are paced by Steadyframe Limiter's pacer
+# (MIT, lined up with the display's refreshes).
 #
 # The Vulkan layer is built from source for 64- and 32-bit games; mako-launch, the layer manifests
 # and MAKO's license files come unmodified from the official release archive. Output: bin/engine.

@@ -49,6 +49,8 @@ interface GameState {
   profile: Profile;
   // Compare (A/B) is on for the running session
   compare: boolean;
+  // Steam's own frame limit is on: frame generation and the limit pause in this game
+  steam_paused?: boolean;
 }
 
 interface GameEntry {
@@ -80,6 +82,10 @@ interface Live {
   age?: number;
   // Steam's frame limit in force (0 = off) and the screen's refresh rate
   steam_limit?: number;
+  // Steadyframe Limiter's limit for this game (0: none); it limits while frame generation is off
+  steadyframe_limit?: number;
+  external?: boolean; // an external display is connected
+  anti_cheat?: boolean; // the game's folder holds anti-cheat files
   panel_hz?: number;
   // Compare: the base frame rate limit in force
   limit?: number;
@@ -113,6 +119,7 @@ const setCompare = callable<[string, boolean], GameState>("set_compare");
 const forgetGame = callable<[string], boolean>("forget_game");
 const listGames = callable<[], GameEntry[]>("list_games");
 const getLiveStatus = callable<[string], Live>("get_live_status");
+const setSteamPaused = callable<[string, boolean], GameState>("set_steam_paused");
 
 // ---------------------------------------------------------------------------------------------
 // Steam launch options
@@ -221,6 +228,386 @@ async function applyLaunchOptions(appid: string, wrapper: string, enable: boolea
 // ---------------------------------------------------------------------------------------------
 // live status
 // ---------------------------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------------------------
+// Steam's frame limit and refresh rate (same code in Steadyframe Limiter, Decky Smooth Frames and
+// LS Deck). Steam's own frame limit counts every frame on screen, generated ones too, so with frame
+// generation it fights the limit of the real frames: while it is on, frame generation and the limit
+// pause in that game. The refresh rate is set with one click, into the profile Steam uses now.
+// ---------------------------------------------------------------------------------------------
+
+function fits(fps: number, hz: number): boolean {
+  if (fps <= 0 || hz <= 0 || fps > hz * 1.005) return false;
+  const n = hz / fps;
+  const r = Math.round(n);
+  return r >= 1 && r <= 12 && Math.abs(n - r) / r < 0.005;
+}
+
+// The highest refresh rate the fps fits (each frame waits least for the next refresh), or 0.
+function suggestRefresh(fps: number, rates: number[]): number {
+  return rates.filter((hz) => fits(fps, hz)).reduce((a, b) => Math.max(a, b), 0);
+}
+
+function nearestFitting(fps: number, rates: number[], count = 3): number[] {
+  const all: number[] = [];
+  for (const hz of rates)
+    for (let n = 1; n <= 12; n++) {
+      const f = Math.round((hz / n) * 100) / 100;
+      if (f < 20) break;
+      if (Number.isInteger(f) && !all.includes(f)) all.push(f);
+    }
+  return all
+    .sort((a, b) => Math.abs(a - fps) - Math.abs(b - fps))
+    .slice(0, count)
+    .sort((a, b) => a - b);
+}
+// --- Steam's performance settings (begin)
+// Steam keeps the frame limit and the refresh rate globally or per game (Quick Access → Performance).
+// The plugin reads them to see whether Steam's own frame limit is on, and sets the refresh rate with
+// one click, into the profile Steam uses right now. SteamClient.System.Perf is not documented by
+// Valve; the messages are protobufs, written and read here by hand with the field numbers from
+// SteamDB's collection of Steam's protobufs (CMsgSystemPerfState, CMsgSystemPerfUpdateSettings,
+// CMsgSystemPerfSettingsPerApp, CMsgSystemPerfLimits).
+
+type PbValue = bigint | Uint8Array;
+
+function readVarint(b: Uint8Array, at: number): [bigint, number] {
+  let value = 0n;
+  let shift = 0n;
+  let i = at;
+  while (i < b.length) {
+    const x = b[i++];
+    value |= BigInt(x & 0x7f) << shift;
+    if (!(x & 0x80)) break;
+    shift += 7n;
+  }
+  return [value, i];
+}
+
+function decodePb(b: Uint8Array): Map<number, PbValue[]> {
+  const out = new Map<number, PbValue[]>();
+  let i = 0;
+  while (i < b.length) {
+    let key: bigint;
+    [key, i] = readVarint(b, i);
+    const field = Number(key >> 3n);
+    const wire = Number(key & 7n);
+    let value: PbValue;
+    if (wire === 0) {
+      [value, i] = readVarint(b, i);
+    } else if (wire === 2) {
+      let len: bigint;
+      [len, i] = readVarint(b, i);
+      value = b.slice(i, i + Number(len));
+      i += Number(len);
+    } else if (wire === 1) {
+      i += 8;
+      continue;
+    } else if (wire === 5) {
+      i += 4;
+      continue;
+    } else {
+      break;
+    }
+    if (!out.has(field)) out.set(field, []);
+    out.get(field)!.push(value);
+  }
+  return out;
+}
+
+function writeVarint(v: bigint): number[] {
+  const out: number[] = [];
+  let rest = v;
+  do {
+    let x = Number(rest & 0x7fn);
+    rest >>= 7n;
+    if (rest > 0n) x |= 0x80;
+    out.push(x);
+  } while (rest > 0n);
+  return out;
+}
+
+function pbField(field: number, value: bigint | number[]): number[] {
+  if (typeof value === "bigint") return [...writeVarint(BigInt(field << 3)), ...writeVarint(value)];
+  return [...writeVarint(BigInt((field << 3) | 2)), ...writeVarint(BigInt(value.length)), ...value];
+}
+
+interface PerfState {
+  fpsLimitEnabled: boolean; // Steam's own frame limit is on (off: "Disable Frame Limit")
+  fpsLimit: number;
+  hz: number; // the refresh rate Steam sets for the built-in display
+  externalHz: number;
+  hzMin: number;
+  hzMax: number;
+  externalHzMin: number;
+  externalHzMax: number;
+  profile: bigint; // the game id of the profile Steam uses now (0: the global one)
+}
+
+// Steam hands the message over as an ArrayBuffer; a base64 text is accepted as well.
+function toBytes(data: ArrayBuffer | Uint8Array | string): Uint8Array {
+  if (typeof data === "string") return Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+  return data instanceof Uint8Array ? data : new Uint8Array(data);
+}
+
+function parsePerfState(data: ArrayBuffer | Uint8Array | string): PerfState {
+  const state = decodePb(toBytes(data));
+  const num = (m: Map<number, PbValue[]> | undefined, f: number) => {
+    const v = m?.get(f)?.[0];
+    return typeof v === "bigint" ? Number(v) : 0;
+  };
+  const sub = (m: Map<number, PbValue[]> | undefined, f: number) => {
+    const v = m?.get(f)?.[0];
+    return v instanceof Uint8Array ? decodePb(v) : undefined;
+  };
+  const limits = sub(state, 1);
+  const perApp = sub(sub(state, 2), 2);
+  const profile = state.get(4)?.[0];
+  return {
+    fpsLimitEnabled: num(perApp, 10) !== 0,
+    fpsLimit: num(perApp, 2),
+    hz: num(perApp, 13),
+    externalHz: num(perApp, 17),
+    hzMin: num(limits, 11),
+    hzMax: num(limits, 12),
+    externalHzMin: num(limits, 19),
+    externalHzMax: num(limits, 20),
+    profile: typeof profile === "bigint" ? profile : 0n,
+  };
+}
+
+// CMsgSystemPerfUpdateSettings { gameid = profile, settings_delta { per_app { display_(external_)refresh_manual_hz } } }
+function refreshUpdate(profile: bigint, hz: number, external: boolean): string {
+  const perApp = pbField(external ? 17 : 13, BigInt(hz));
+  const settings = pbField(2, perApp);
+  const msg = [...pbField(1, profile), ...pbField(3, settings)];
+  return btoa(String.fromCharCode(...msg));
+}
+
+// An update that changes nothing: Steam answers with its current state. Steam only reports its
+// settings when they change, so without this the plugin would not know them until then.
+function emptyUpdate(): string {
+  return btoa(String.fromCharCode(...pbField(3, [])));
+}
+// --- Steam's performance settings (end)
+
+// Sets the refresh rate in the profile Steam uses now. False if Steam's interface is not there.
+let currentProfile = 0n;
+function applyRefresh(hz: number, external: boolean): boolean {
+  try {
+    const api = (SteamClient as any)?.System?.Perf;
+    if (!api?.UpdateSettings) return false;
+    api.UpdateSettings(refreshUpdate(currentProfile, hz, external));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Followed from the moment the plugin loads, also while the Quick Access Menu is closed.
+let perfState: PerfState | null = null;
+const perfListeners = new Set<(s: PerfState) => void>();
+let perfReg: { unregister?: () => void } | null = null;
+let pauseTimer: number | null = null;
+let pausedApp: string | null = null;
+
+function syncSteamPause() {
+  const app = Router.MainRunningApp?.appid ? String(Router.MainRunningApp.appid) : null;
+  const want = app && perfState?.fpsLimitEnabled ? app : null;
+  if (want === pausedApp) return;
+  if (pausedApp) setSteamPaused(pausedApp, false).catch(() => {});
+  if (want) setSteamPaused(want, true).catch(() => {});
+  pausedApp = want;
+}
+
+function startWatching() {
+  const api = (SteamClient as any)?.System?.Perf;
+  try {
+    perfReg =
+      api?.RegisterForStateChanges?.((data: ArrayBuffer | string) => {
+        try {
+          perfState = parsePerfState(data);
+          currentProfile = perfState.profile;
+          perfListeners.forEach((f) => f(perfState!));
+          syncSteamPause();
+        } catch {
+          // keep the last state
+        }
+      }) ?? null;
+  } catch {
+    perfReg = null;
+  }
+  try {
+    if (perfReg) api?.UpdateSettings?.(emptyUpdate());
+  } catch {
+    // the state then comes with the next change in Steam's settings
+  }
+  pauseTimer = window.setInterval(syncSteamPause, 1000);
+}
+
+function stopWatching() {
+  perfReg?.unregister?.();
+  if (pauseTimer) window.clearInterval(pauseTimer);
+  if (pausedApp) setSteamPaused(pausedApp, false).catch(() => {});
+  pausedApp = null;
+}
+
+function usePerf(): PerfState | null {
+  const [s, set] = useState<PerfState | null>(perfState);
+  useEffect(() => {
+    perfListeners.add(set);
+    return () => {
+      perfListeners.delete(set);
+    };
+  }, []);
+  return s;
+}
+
+// A problem the user must see at once: Steam's own frame limit is on, or the refresh rate does
+// not fit the frame rate on screen.
+function Warning({ tone, title, children }: { tone: "red" | "yellow"; title: string; children?: React.ReactNode }) {
+  const color = tone === "red" ? "#d9453a" : "#d6a01d";
+  return (
+    <div
+      style={{
+        border: `2px solid ${color}`,
+        background: tone === "red" ? "rgba(217, 69, 58, 0.18)" : "rgba(214, 160, 29, 0.18)",
+        borderRadius: "6px",
+        padding: "8px 10px",
+        margin: "4px 0",
+      }}
+    >
+      <div style={{ fontSize: "14px", fontWeight: 700, color: "#ffffff", marginBottom: "4px" }}>⚠ {title}</div>
+      <div style={{ fontSize: "12px", lineHeight: "16px", color: "#e6e8ea" }}>{children}</div>
+    </div>
+  );
+}
+
+// The warnings and the one-click refresh rate for the running game. `output`: frames per second on
+// screen (real × multiplier), 0 when the plugin does not set the frame rate.
+function SteamPerfWarnings({
+  active,
+  output,
+  model,
+  external,
+  onUseBase,
+  baseFor,
+}: {
+  active: boolean;
+  output: number;
+  model: "lcd" | "oled" | null | undefined;
+  external: boolean;
+  onUseBase?: (base: number) => void;
+  baseFor?: (output: number) => number | null;
+}) {
+  const perf = usePerf();
+  const [requested, setRequested] = useState<{ hz: number; at: number } | null>(null);
+  const [revert, setRevert] = useState<{ hz: number; until: number } | null>(null);
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!revert) return undefined;
+    const t = window.setInterval(() => {
+      setTick((n) => n + 1);
+      if (Date.now() >= revert.until) {
+        applyRefresh(revert.hz, true);
+        setRevert(null);
+      }
+    }, 500);
+    return () => window.clearInterval(t);
+  }, [revert]);
+  if (!active || !perf) return null;
+
+  if (perf.fpsLimitEnabled)
+    return (
+      <PanelSectionRow>
+        <Warning tone="red" title={`Steam's Frame Limit is on${perf.fpsLimit ? ` (${perf.fpsLimit} FPS)` : ""}`}>
+          Frame generation and the frame rate limit are paused in this game: Steam's limit counts generated frames too and works
+          against the limit of the real frames. Open … → Performance and turn on <b>Disable Frame Limit</b>. Your settings stay.
+        </Warning>
+      </PanelSectionRow>
+    );
+
+  const range = (lo: number, hi: number) => Array.from({ length: Math.max(0, hi - lo + 1) }, (_, i) => lo + i);
+  const rates =
+    external && perf.externalHzMin > 0 && perf.externalHzMax >= perf.externalHzMin
+      ? range(perf.externalHzMin, perf.externalHzMax)
+      : !external && perf.hzMin > 0 && perf.hzMax >= perf.hzMin
+        ? range(perf.hzMin, perf.hzMax)
+        : model === "oled"
+          ? range(45, 90)
+          : range(40, 60);
+  const currentHz = external ? perf.externalHz : perf.hz;
+  if (revert)
+    return (
+      <>
+        <PanelSectionRow>
+          <div style={{ fontSize: "12px" }}>
+            The external display now runs at {currentHz} Hz. Going back to {revert.hz} Hz in{" "}
+            {Math.max(0, Math.ceil((revert.until - Date.now()) / 1000))} s.
+          </div>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={() => setRevert(null)}>
+            Keep {currentHz} Hz
+          </ButtonItem>
+        </PanelSectionRow>
+      </>
+    );
+  if (output <= 0 || currentHz <= 0 || fits(output, currentHz)) return null;
+  const hz = suggestRefresh(output, rates);
+  const failed = !!requested && currentHz !== requested.hz && Date.now() - requested.at > 2500;
+  const setRefresh = () => {
+    const previous = currentHz;
+    if (!applyRefresh(hz, external)) {
+      setRequested({ hz, at: 0 });
+      return;
+    }
+    setRequested({ hz, at: Date.now() });
+    if (external && previous > 0 && previous !== hz) setRevert({ hz: previous, until: Date.now() + 15000 });
+  };
+  const where =
+    perf.profile !== 0n
+      ? "It is saved in this game's Steam profile."
+      : "It is saved in Steam's global profile, for every game without its own; turn on Use per-game profile in Steam (… → Performance) to keep it for this game only.";
+  const bases = hz > 0 || !baseFor ? [] : nearestFitting(output, rates).map(baseFor).filter((b): b is number => !!b);
+  return (
+    <>
+      <PanelSectionRow>
+        {hz > 0 ? (
+          <Warning tone="red" title={`Refresh rate ${currentHz} Hz does not fit ${output} FPS`}>
+            The {external ? "display" : "Deck"} has no VRR: {output} FPS on screen only look even at a refresh rate it divides evenly. Set{" "}
+            {hz} Hz. {where}
+          </Warning>
+        ) : (
+          <Warning tone="yellow" title={`${output} FPS fit none of the refresh rates`}>
+            The {external ? "display" : "Deck"} has no VRR, so frames can't look even at {output} FPS on screen.
+            {bases.length > 0 && " Pick a fitting frame rate below."}
+          </Warning>
+        )}
+      </PanelSectionRow>
+      {hz > 0 && !failed && (
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={setRefresh}>
+            Set Refresh Rate to {hz} Hz
+          </ButtonItem>
+        </PanelSectionRow>
+      )}
+      {hz > 0 && failed && (
+        <PanelSectionRow>
+          <div style={{ fontSize: "12px", color: "#d6a01d" }}>Set the Refresh Rate to {hz} Hz by hand: … button → Performance.</div>
+        </PanelSectionRow>
+      )}
+      {onUseBase &&
+        [...new Set(bases)].map((b) => (
+          <PanelSectionRow key={b}>
+            <ButtonItem layout="below" onClick={() => onUseBase(b)}>
+              Use {b} FPS
+            </ButtonItem>
+          </PanelSectionRow>
+        ))}
+    </>
+  );
+}
 
 type Tone = "green" | "yellow" | "red" | "grey" | "blue";
 const TONE_COLOR: Record<Tone, string> = {
@@ -389,12 +776,6 @@ function GameLine({ app, live, enabled, launchOk }: { app: RunningApp; live: Liv
       {!enabled && live?.scaling?.active && (
         <div style={{ color: TONE_COLOR.yellow }}>Scaling stays active until the game restarts.</div>
       )}
-      {enabled && live?.steam_limit && ["active", "at_target", "settling", "stale"].includes(live.state) ? (
-        <div style={{ color: TONE_COLOR.yellow }}>
-          Steam's frame limit is set to {live.steam_limit} FPS – set it to Off or {live.panel_hz ?? 60} for frame
-          generation and limit the real frames here instead.
-        </div>
-      ) : null}
       {live?.menu_pause && ["active", "at_target", "settling"].includes(live.state) && (
         <div style={{ opacity: 0.6 }}>
           Frame generation pauses while Steam's menu is open. The numbers are from the
@@ -500,7 +881,9 @@ function FrameGeneration({
   compare,
   running,
   onCompare,
+  disabled,
 }: {
+  disabled?: boolean;
   profile: Profile;
   refresh: number;
   onChange: (p: Profile) => void;
@@ -515,6 +898,7 @@ function FrameGeneration({
     <PanelSectionRow>
       <DropdownItem
         label="Type"
+          disabled={disabled}
         description={
           p.fg === "lsfg"
             ? "Lossless Scaling's frame generation. Switches instantly while the game runs."
@@ -537,6 +921,7 @@ function FrameGeneration({
       <PanelSectionRow>
         <DropdownItem
           label="Mode"
+          disabled={disabled}
           description={
             adaptive
               ? "Generates as many frames as needed to reach the target, from any base frame rate."
@@ -554,6 +939,7 @@ function FrameGeneration({
         <PanelSectionRow>
           <SliderField
             label="Target"
+          disabled={disabled}
             description={`Frames per second on screen. ${refresh} matches this screen.`}
             value={p.target}
             min={30}
@@ -570,6 +956,7 @@ function FrameGeneration({
           <PanelSectionRow>
             <DropdownItem
               label="Multiplier"
+          disabled={disabled}
               description={`Real frames × ${p.multiplier} on screen.`}
               rgOptions={[2, 3, 4].map((m) => ({ data: m, label: `×${m}` }))}
               selectedOption={p.multiplier}
@@ -583,9 +970,10 @@ function FrameGeneration({
           <PanelSectionRow>
             <ToggleField
               label="Frame Rate Limit"
+          disabled={disabled}
               description={
                 p.limit > 0
-                  ? `Limits the game's real frames to ${p.limit} FPS: ${p.limit} × ${p.multiplier} = ${p.limit * p.multiplier} FPS on screen. Steam's limit acts after frame generation, so leave it at ${refresh}.`
+                  ? `Limits the game's real frames to ${p.limit} FPS: ${p.limit} × ${p.multiplier} = ${p.limit * p.multiplier} FPS on screen. Steam's own frame limit must be off (Disable Frame Limit).`
                   : `Off – the game's real frames are not limited. On this ${refresh} Hz screen, more than ${Math.round(refresh / p.multiplier)} real FPS add latency.`
               }
               checked={p.limit > 0}
@@ -596,6 +984,7 @@ function FrameGeneration({
             <PanelSectionRow>
               <SliderField
                 label="Base FPS"
+          disabled={disabled}
                 value={p.limit}
                 min={10}
                 max={120}
@@ -871,6 +1260,13 @@ function Content() {
   const ready = !!status?.installed;
   const haveDll = !!status?.dll;
   const enabled = !!game?.enabled;
+  const perf = usePerf();
+  const steamLimitOn = enabled && !!perf?.fpsLimitEnabled;
+  const prof = game?.profile;
+  const fgOn = enabled && !!prof && prof.fg === "lsfg";
+  const adaptive = prof?.mode === "adaptive";
+  // frames per second on screen: Adaptive its target, Fixed the limit × multiplier, Compare real frames only
+  const output = fgOn && prof ? (adaptive ? prof.target : prof.limit > 0 ? (game?.compare ? prof.limit : prof.limit * prof.multiplier) : 0) : 0;
 
   return (
     <>
@@ -910,6 +1306,31 @@ function Content() {
             onChange={toggleGame}
           />
         </PanelSectionRow>
+        {app && live?.anti_cheat && (
+          <PanelSectionRow>
+            <div style={{ fontSize: "12px", color: TONE_COLOR.yellow }}>
+              This game uses anti-cheat. Using frame generation or scaling in online games is at your own risk.
+            </div>
+          </PanelSectionRow>
+        )}
+        {app && enabled && (
+          <SteamPerfWarnings
+            active={!!live && live.state !== "no_session" && fgOn}
+            output={output}
+            model={status?.deck_model}
+            external={!!live?.external}
+            baseFor={(o) => (adaptive || game?.compare ? o : prof && o % prof.multiplier === 0 ? o / prof.multiplier : null)}
+            onUseBase={(b) => prof && saveKeys(FG_KEYS)(adaptive ? { ...prof, target: b } : { ...prof, limit: b })}
+          />
+        )}
+        {app && enabled && prof && prof.fg === "off" && !!live?.steadyframe_limit && (
+          <PanelSectionRow>
+            <div style={{ fontSize: "12px", color: TONE_COLOR.green }}>
+              Frame generation is off: Steadyframe Limiter holds this game at {live.steadyframe_limit} FPS. With frame generation on,
+              LS Deck limits the real frames and Steadyframe steps back.
+            </div>
+          </PanelSectionRow>
+        )}
         {app && conflict && (
           <PanelSectionRow>
             <div style={{ color: TONE_COLOR.yellow }}>
@@ -924,6 +1345,7 @@ function Content() {
       {app && game?.enabled && (
         <PanelSection title="Frame Generation">
           <FrameGeneration
+            disabled={steamLimitOn}
             profile={game.profile}
             refresh={status?.refresh ?? 60}
             onChange={saveKeys(FG_KEYS)}
@@ -971,10 +1393,15 @@ function Content() {
   );
 }
 
-export default definePlugin(() => ({
-  name: "LS Deck",
-  titleView: <div className={staticClasses.Title}>LS Deck</div>,
-  content: <Content />,
-  icon: <MdAutoAwesomeMotion />,
-  onDismount() {},
-}));
+export default definePlugin(() => {
+  startWatching();
+  return {
+    name: "LS Deck",
+    titleView: <div className={staticClasses.Title}>LS Deck</div>,
+    content: <Content />,
+    icon: <MdAutoAwesomeMotion />,
+    onDismount() {
+      stopWatching();
+    },
+  };
+});
