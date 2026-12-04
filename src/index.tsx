@@ -1172,20 +1172,18 @@ function Content() {
         }}
       />
 
-      {enabledCount > 0 && (
         <PanelSection>
           <PanelSectionRow>
             <ButtonItem
               layout="below"
-              disabled={cleaning}
+              disabled={cleaning || enabledCount === 0}
               description={`Lossless Scaling is on in ${enabledCount} game${enabledCount === 1 ? "" : "s"}. This turns it off everywhere and cleans up the launch options – do this before uninstalling the plugin.`}
               onClick={removeAll}
             >
-              {cleaning ? "Removing…" : "Remove from all games"}
+              {cleaning ? "Removing…" : enabledCount === 0 ? "No game has LS Deck" : "Remove from all games"}
             </ButtonItem>
           </PanelSectionRow>
         </PanelSection>
-      )}
     </>
   );
 }
