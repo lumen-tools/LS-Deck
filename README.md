@@ -45,25 +45,28 @@ More real frames than that only pile up in front of the screen and add latency. 
 free below the target and fills in frames up to it, as Lossless Scaling does; a game that runs faster is held
 at the target, so frames cannot pile up.
 
-The limiter is the pacer of [Steadyframe Limiter](https://github.com/lumen-tools/Steadyframe-Limiter) inside
-MAKO: an absolute schedule with a precise wake-up, lined up with the display's refreshes, so every real and
+Just on/off and the frame rate, nothing else to set. The limiter is lumen-tools' own pacer inside MAKO (the
+same as in Decky Smooth Frames): an absolute schedule with a precise wake-up, lined up with the display's refreshes, so every real and
 generated frame stays on screen equally long (a flat frame time graph).
 
 **Steam's frame limit must be off** (*Disable Frame Limit*, … → Performance). It counts the frames on screen,
-generated ones included, so it would cut frame generation and work against the plugin's limit. While it is on,
-frame generation and the limit pause in that game (the settings stay) and a red warning says so. Steam then
-only sets the refresh rate: if it does not fit the frames on screen, the plugin offers the fitting one with one
-click (*Set Refresh Rate to 60 Hz*), saved in the Steam profile the game uses.
+generated ones included, so it would cut frame generation and work against the plugin's limit. A box in the
+plugin reminds you of it. In Steam's Performance menu set only the refresh rate; the box names the rates that
+fit the frames on screen (e.g. 60 Hz for 30 × 2 = 60 FPS).
 
 | You use | Limit with | Steam's frame limit |
 |---|---|---|
 | Frame generation, with or without scaling | the plugin's limit (*Frame Rate Limit*; Adaptive: *Target*) | off |
 | A/B: real frames against frame generation | *Compare* | off |
-| Scaling only (or nothing) | Steadyframe Limiter or Steam's frame limit | as you like |
+| Scaling only (or nothing) | Steam's frame limit | as you like |
 
-**With the other lumen-tools plugins:** Steadyframe Limiter, Decky Smooth Frames and DeckGlass tell each other
-what they do in which game (`~/.local/share/lumen-tools/deck`). Where LS Deck generates frames it also limits
-them, and Steadyframe Limiter steps back in that game; with frame generation off, Steadyframe limits as usual.
+**Games with anti-cheat stay untouched** (EasyAntiCheat, BattlEye and others, found by their files in the
+game's folder): LS Deck stays off in them, with a warning. *Use anyway (at your own risk)* allows one game,
+remembered (also in Decky Smooth Frames); *Ignore all anti-cheat games again* takes every allowance back.
+
+**With the other lumen-tools plugins:** Decky Smooth Frames and DeckGlass tell each other what they do in which
+game (`~/.local/share/lumen-tools/deck`). LS Deck and Smooth Frames are never on in the same game; with a
+DeckGlass shader in the game, both plugins point out that the shader also runs on the generated frames.
 
 ### Scaling
 
@@ -89,7 +92,7 @@ The Vulkan part is the [MAKO Renderer](https://github.com/eugeniosegala/MAKO) la
 which loads LSFG and LS1 from your Lossless Scaling installation. The plugin builds it from source with four
 changes: MAKO's own scaler is replaced by AMD FidelityFX Super Resolution 1, Steam's frame limit works
 while scaling, *Compare* keeps the limit while frame generation is off, and the real frames are paced by
-Steadyframe Limiter's pacer (MIT, `src/steadyframe/` in the patch)
+lumen-tools' frame pacer (MIT, `src/steadyframe/` in the patch)
 (`patches/mako-5.0.0-fsr1.patch`, `scripts/build-engine.sh`). MAKO's own frame generation model and its
 UI are not included. It is installed into `~/.local/share/ls-deck` and only loaded for games where you
 switch it on, through the launch option the plugin sets:
@@ -121,7 +124,7 @@ Needs git, curl, xz, Python 3, glslangValidator, CMake, Ninja, a C++20 compiler 
 - [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) by THS – LSFG and LS1
   (not included; your own copy is used)
 - AMD FidelityFX Super Resolution 1 – Advanced Micro Devices, Inc. (MIT)
-- [Steadyframe Limiter](https://github.com/lumen-tools/Steadyframe-Limiter)'s pacer – lumen-tools (MIT)
+- Frame pacer – lumen-tools (MIT)
 - [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader), its plugin template and
   `@decky/api` – Steam Deck Homebrew
 - [React Icons](https://github.com/react-icons/react-icons) with Google's Material Design icons
