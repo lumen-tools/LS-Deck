@@ -34,9 +34,9 @@ import time
 import decky
 
 # --- lumen-tools shared status (begin) ---
-# The Decky plugins by lumen-tools (Steadyframe Limiter, Decky Smooth Frames, LS Deck, DeckGlass)
-# tell each other what they do in which game, so that nothing runs twice. Every plugin writes
-# ~/.local/share/lumen-tools/deck/<plugin>.json and reads the files of the others:
+# The Decky plugins by lumen-tools (Steadyframe Limiter, Decky Mango Limiter, Decky Smooth Frames,
+# LS Deck, DeckGlass) tell each other what they do in which game, so that nothing runs twice.
+# Every plugin writes ~/.local/share/lumen-tools/deck/<plugin>.json and reads the files of the others:
 #   {"plugin": "ls-deck", "name": "LS Deck", "time": <seconds since 1970>,
 #    "games": {"<appid>": {"frame_generation": true, "limit": 30, "output": 60, "scaling": false}}, ...}
 # "limit": the plugin holds this game's real frames at that rate (0: it does not limit them);
@@ -287,6 +287,9 @@ DEFAULT_PROFILE = {
     # Fixed mode: limit for the game's real frames (0 = off). Steam's limit acts after frame
     # generation, so on a screen without VRR this keeps base x multiplier at the refresh rate.
     "limit": REFRESH // 2,
+    # how MangoHud's limiter, in front of MAKO, holds the real frames:
+    # early = waits before a frame is shown (smoothest), late = after it (lowest latency)
+    "limit_method": "early",
     # Lossless Scaling's "Scaling" panel (restart to turn on/off or change the mode or factor)
     "scaling": "off",         # Type: Off / LS1 / LS1 Performance / FSR
     "scale_mode": "auto",     # Scaling mode: Auto (up to the screen size) / Custom (the factor)
@@ -304,6 +307,7 @@ CHOICES = {
     "mode": ("fixed", "adaptive"),
     "scaling": ("off", "ls1", "ls1-performance", "fsr"),
     "scale_mode": ("auto", "custom"),
+    "limit_method": ("early", "late"),
 }
 # FSR fills MAKO Scaler's slot in this plugin's MAKO build (patches/mako-5.0.0-fsr1.patch)
 SCALING_METHOD = {"ls1": "ls1", "ls1-performance": "ls1-performance", "fsr": "mako"}
@@ -432,7 +436,67 @@ def compare_possible(game: dict) -> bool:
     return bool(game["enabled"] and p["fg"] == "lsfg" and (p["mode"] == "adaptive" or p["limit"] > 0))
 
 
-def profile_to_toml(appid: str, game: dict, dll_found: bool = True, compare: bool = False) -> str:
+# MangoHud (installed on the system, not bundled) holds the real frames in Fixed mode when it is
+# there: MAKO's launcher puts it in front of MAKO (MAKO_MANGOHUD_REAL_FRAMES=1), MAKO's own limit
+# (base_fps_cap) stays 0, and MangoHud reads one settings file per game while the game runs.
+# Without MangoHud, MAKO's own pacer holds them, as before. Adaptive keeps MAKO's target.
+MANGOHUD_DIR = os.path.join(HOME, ".local", "share", "ls-deck", "mangohud")
+MANGOHUD_LAYER_DIRS = [
+    "/usr/share/vulkan/implicit_layer.d",
+    "/etc/vulkan/implicit_layer.d",
+    "/usr/local/share/vulkan/implicit_layer.d",
+    os.path.join(HOME, ".local/share/vulkan/implicit_layer.d"),
+]
+
+
+def mangohud_layer():
+    """The manifest of an installed MangoHud Vulkan layer, or None."""
+    for d in MANGOHUD_LAYER_DIRS:
+        try:
+            for f in sorted(os.listdir(d)):
+                if "mangohud" in f.lower() and f.endswith(".json"):
+                    return os.path.join(d, f)
+        except OSError:
+            continue
+    return None
+
+
+def mangohud_conf_path(appid: str) -> str:
+    return os.path.join(MANGOHUD_DIR, f"{appid}.conf")
+
+
+def mangohud_conf_text(limit: int, method: str) -> str:
+    return (
+        "# LS Deck: MangoHud's limiter for the real frames. Written by the plugin.\n"
+        "no_display\n"
+        f"fps_limit={int(limit)}\n"
+        f"fps_limit_method={method}\n"
+    )
+
+
+def write_in_place(path: str, text: str) -> bool:
+    """Writes the file in place (not by replacing it): MangoHud watches it for changes."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            if fh.read() == text:
+                return False
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return True
+
+
+def mangohud_limit(game: dict) -> int:
+    """MangoHud's limit for this game: the Fixed-mode limit while frame generation is on."""
+    p = sanitize_profile(game["profile"])
+    on = game["enabled"] and p["fg"] == "lsfg" and p["mode"] == "fixed"
+    return p["limit"] if on else 0
+
+
+def profile_to_toml(appid: str, game: dict, dll_found: bool = True, compare: bool = False,
+                    mangohud: bool = False) -> str:
     p = sanitize_profile(game["profile"])
     adaptive = p["mode"] == "adaptive"
     fg = game["enabled"] and p["fg"] == "lsfg"
@@ -463,7 +527,8 @@ def profile_to_toml(appid: str, game: dict, dll_found: bool = True, compare: boo
         # Scaling; above it, where Lossless Scaling's capture skips the extra frames on Windows, the
         # layer sits in the game's own presents, so the game is held at the target instead of queuing.
         # The limit belongs to frame generation: with it off the game runs at its own frame rate.
-        f"base_fps_cap = {(p['target'] if adaptive else p['limit']) if fg else 0}",
+        # With MangoHud in front, it holds the real frames in Fixed mode and MAKO's own cap stays 0.
+        f"base_fps_cap = {(p['target'] if adaptive else (0 if mangohud else p['limit'])) if fg else 0}",
         *([f"frame_generation_compare = true # ls-deck-compare {appid}"] if compare else []),
         f"scaling_enabled = {'false' if p['scaling'] == 'off' else 'true'}",
         f"scaling_method = {_toml_str(SCALING_METHOD.get(p['scaling'], 'ls1'))}",
@@ -541,15 +606,28 @@ class Store:
             parts.append(f"dll = {_toml_str(dll)}")
         # games with anti-cheat the user has not allowed: nothing runs in them, the layer is not loaded
         self.blocked = {a for a, g in self.data["games"].items() if g["enabled"] and anti_cheat_blocked(a)}
+        mango = mangohud_layer() is not None
         for appid, g in sorted(self.data["games"].items()):
             if appid in self.blocked:
                 g = {**g, "enabled": False, "profile": {**g["profile"], "scaling": "off"}}
-            parts += ["", profile_to_toml(appid, g, bool(dll), self.compare_active(appid)).rstrip("\n")]
+            parts += ["", profile_to_toml(appid, g, bool(dll), self.compare_active(appid), mango).rstrip("\n")]
+            if mango:
+                write_in_place(mangohud_conf_path(appid),
+                               mangohud_conf_text(mangohud_limit(g), sanitize_profile(g["profile"])["limit_method"]))
         _write_if_changed(CONF_PATH, ("\n".join(parts) + "\n").encode("utf-8"))
         os.makedirs(GAMES_DIR, exist_ok=True)
         for appid, g in self.data["games"].items():
             on = g["enabled"] and appid not in self.blocked
             _write_if_changed(os.path.join(GAMES_DIR, appid), b"1\n" if on else b"0\n")
+            # the wrapper loads MangoHud in front of MAKO when this file names its settings
+            marker = os.path.join(GAMES_DIR, appid + ".mangohud")
+            if mango and on:
+                _write_if_changed(marker, (mangohud_conf_path(appid) + "\n").encode("utf-8"))
+            else:
+                try:
+                    os.remove(marker)
+                except OSError:
+                    pass
         for name in os.listdir(GAMES_DIR):
             if name.isdigit() and name not in self.data["games"]:
                 _write_if_changed(os.path.join(GAMES_DIR, name), b"0\n")
@@ -609,6 +687,16 @@ fi
 
 if [ "$on" != 1 ]; then
   exec "$@"
+fi
+
+# MangoHud's limiter holds the real frames: MAKO's launcher puts it in front of MAKO.
+mango=0
+mangoconf="$(cat "$GAMES_DIR/$appid.mangohud" 2>/dev/null)"
+if [ -n "$mangoconf" ]; then
+  mango=1
+  export MANGOHUD=1 MAKO_MANGOHUD_REAL_FRAMES=1 MANGOHUD_CONFIGFILE="$mangoconf"
+  unset DISABLE_MANGOHUD MANGOHUD_CONFIG
+  echo "mangohud=1" >> "$STATUS_DIR/$appid.session" 2>/dev/null
 fi
 
 # a new session starts from the saved settings, never in Compare
@@ -706,7 +794,8 @@ def _read_session(appid: str):
     try:
         with open(os.path.join(STATUS_DIR, appid + ".session"), "r", encoding="utf-8", errors="replace") as fh:
             data = dict(line.strip().split("=", 1) for line in fh if "=" in line)
-        return {"pid": int(data.get("pid", "0")), "start": int(data.get("start", "0")), "on": data.get("on") == "1"}
+        return {"pid": int(data.get("pid", "0")), "start": int(data.get("start", "0")), "on": data.get("on") == "1",
+                "mangohud": data.get("mangohud") == "1"}
     except (OSError, ValueError):
         return None
 
@@ -886,7 +975,8 @@ def live_status(appid: str, changed: float = 0, compare: bool = False) -> dict:
     if not sess or not _game_running(appid, sess):
         return {"state": "no_session"}
     age = max(0, int(time.time() - sess["start"]))
-    base = {"age": age, "start": sess["start"]}
+    # mangohud: MangoHud holds this session's real frames (in front of MAKO)
+    base = {"age": age, "start": sess["start"], "mangohud": sess.get("mangohud", False)}
     if not sess["on"]:
         return {**base, "state": "off"}
     records = _runtime_records(appid, sess["start"])
@@ -1049,6 +1139,7 @@ class Plugin:
                 "engine_version": engine_version(),
                 "wrapper": WRAPPER_PATH,
                 "deck_model": DECK_MODEL,
+                "mangohud": mangohud_layer() is not None,
                 "refresh": REFRESH,
                 "dll": dll,
             }

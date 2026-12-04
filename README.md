@@ -45,9 +45,13 @@ More real frames than that only pile up in front of the screen and add latency. 
 free below the target and fills in frames up to it, as Lossless Scaling does; a game that runs faster is held
 at the target, so frames cannot pile up.
 
-Just on/off and the frame rate, nothing else to set. The limiter is lumen-tools' own pacer inside MAKO (the
-same as in Decky Smooth Frames): an absolute schedule with a precise wake-up, lined up with the display's refreshes, so every real and
-generated frame stays on screen equally long (a flat frame time graph).
+On/off, the frame rate and the **Method**. With MangoHud installed (SteamOS has it), **MangoHud's limiter**
+holds the real frames in Fixed mode: *Early* (smoothest frame times) or *Late* (lowest latency). MAKO's
+launcher loads MangoHud in front of MAKO (its `MAKO_MANGOHUD_REAL_FRAMES` mode), so MangoHud only ever sees
+the real frames, and MAKO's own limit stays off. Changes apply while the game runs (MangoHud re-reads its
+settings file). If `~/.config/mako-render/mangohud.conf` exists, MAKO's launcher uses that file instead, so
+remove it. Without MangoHud, MAKO's own pacer holds the real frames: an absolute schedule with a precise
+wake-up, lined up with the display's refreshes. Adaptive keeps MAKO's target as before.
 
 **Steam's frame limit must be off** (*Disable Frame Limit*, … → Performance). It counts the frames on screen,
 generated ones included, so it would cut frame generation and work against the plugin's limit. A box in the

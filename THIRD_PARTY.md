@@ -22,6 +22,13 @@
 - Corresponding source: MAKO's tag `render-v5.0.0` (commit
   `61f9dc4dca37bdd46bf3c7d0c833ee5301bc8e9b`) plus the patch above.
 
+## MangoHud (used, not bundled)
+
+The real frames are held by [MangoHud](https://github.com/flightlessmango/MangoHud)'s frame limiter
+(MIT License) when MangoHud is installed on the system (SteamOS ships it). The plugin only writes
+MangoHud's settings (`fps_limit`, `fps_limit_method`, `no_display`) and sets `MANGOHUD=1`; MangoHud
+itself is not part of the plugin.
+
 ## lumen-tools' frame pacer (in the bundled layer)
 
 The real frames are paced by lumen-tools' own frame pacer (`pacer.hpp` and `vblank.hpp`, copied into the patch as

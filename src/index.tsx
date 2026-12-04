@@ -26,6 +26,8 @@ interface Profile {
   performance: boolean;
   // Fixed mode: real frame limit (0 = off)
   limit: number;
+  // how MangoHud's limiter holds the real frames: early = smoothest, late = lowest latency
+  limit_method: "early" | "late";
   // Lossless Scaling's Scaling panel
   scaling: "off" | "ls1" | "ls1-performance" | "fsr";
   scale_mode: "auto" | "custom";
@@ -38,6 +40,7 @@ interface Status {
   engine_version: string | null;
   wrapper: string;
   deck_model: "lcd" | "oled" | null;
+  mangohud?: boolean; // MangoHud's Vulkan layer is installed: it holds the real frames (Fixed)
   refresh: number;
   dll: string | null;
   error: string | null;
@@ -90,6 +93,7 @@ interface Live {
   panel_hz?: number;
   // Compare: the base frame rate limit in force
   limit?: number;
+  mangohud?: boolean; // this session's real frames are held by MangoHud
   problem?: string | null;
   adaptive?: boolean;
   multiplier?: number;
@@ -406,7 +410,11 @@ function describe(live: Live | null, enabled: boolean, launchOk: boolean): { ton
     case "preparing":
       return { tone: "yellow", title: "Preparing frame generation…", detail: live.problem ?? undefined };
     case "active":
-      return { tone: "green", title: "Active – generating frames", detail: modeText(live) };
+      return {
+        tone: "green",
+        title: "Active – generating frames",
+        detail: modeText(live) + (live.mangohud && !live.adaptive ? " · real frames held by MangoHud" : ""),
+      };
     case "unavailable":
     case "wrong_model":
       return {
@@ -634,8 +642,10 @@ function FrameGeneration({
   running,
   onCompare,
   disabled,
+  mangohud,
 }: {
   disabled?: boolean;
+  mangohud: boolean;
   profile: Profile;
   refresh: number;
   onChange: (p: Profile) => void;
@@ -746,6 +756,28 @@ function FrameGeneration({
                 valueSuffix=" FPS"
                 onChange={(n) => set("limit", n, true)}
               />
+            </PanelSectionRow>
+          )}
+          {p.limit > 0 && mangohud && (
+            <PanelSectionRow>
+              <DropdownItem
+                label="Method"
+                description="MangoHud holds the real frames, in front of frame generation."
+                disabled={disabled}
+                rgOptions={[
+                  { data: "early" as const, label: "Early – smoothest" },
+                  { data: "late" as const, label: "Late – lowest latency" },
+                ]}
+                selectedOption={p.limit_method ?? "early"}
+                onChange={(o: { data: "early" | "late" }) => set("limit_method", o.data)}
+              />
+            </PanelSectionRow>
+          )}
+          {p.limit > 0 && !mangohud && (
+            <PanelSectionRow>
+              <div style={{ fontSize: "12px", color: "#b8bcbf" }}>
+                MangoHud is not installed, so MAKO's own limiter holds the real frames (like Early).
+              </div>
             </PanelSectionRow>
           )}
         </>
@@ -902,7 +934,7 @@ function Content() {
       if (seq === saveSeq.current) sentProfile.current = null;
     }
   };
-  const FG_KEYS: (keyof Profile)[] = ["fg", "mode", "multiplier", "target", "flow_scale", "performance", "limit"];
+  const FG_KEYS: (keyof Profile)[] = ["fg", "mode", "multiplier", "target", "flow_scale", "performance", "limit", "limit_method"];
   const SCALING_KEYS: (keyof Profile)[] = ["scaling", "scale_mode", "scale_factor", "sharpness"];
 
   const refreshStatus = useCallback(async () => setStatus(await getStatus()), []);
@@ -1100,6 +1132,7 @@ function Content() {
         <PanelSection title="Frame Generation">
           <FrameGeneration
             disabled={acBlocked}
+            mangohud={!!status?.mangohud}
             profile={game.profile}
             refresh={status?.refresh ?? 60}
             onChange={saveKeys(FG_KEYS)}
