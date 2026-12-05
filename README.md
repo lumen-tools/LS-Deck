@@ -53,10 +53,15 @@ settings file). If `~/.config/mako-render/mangohud.conf` exists, MAKO's launcher
 remove it. Without MangoHud, MAKO's own pacer holds the real frames: an absolute schedule with a precise
 wake-up, lined up with the display's refreshes. Adaptive keeps MAKO's target as before.
 
-**Steam's frame limit must be off** (*Disable Frame Limit*, … → Performance). It counts the frames on screen,
-generated ones included, so it would cut frame generation and work against the plugin's limit. A box in the
-plugin reminds you of it. In Steam's Performance menu set only the refresh rate; the box names the rates that
-fit the frames on screen (e.g. 60 Hz for 30 × 2 = 60 FPS).
+**Steam's frame limit and refresh rate are set for you** (*Set Steam's refresh rate*, on by default). Steam's
+frame limit counts the frames on screen, generated ones included, so it would cut frame generation and work
+against the plugin's limit. While frames are generated, the plugin turns on *Disable Frame Limit* (… →
+Performance) and sets the refresh rate that fits the frames on screen: real frames × multiplier in Fixed
+(e.g. 60 Hz for 30 × 2 = 60 FPS), the target in Adaptive, the real frames in Compare. It works on the built-in
+screen of the Deck or another SteamOS handheld; when the game ends, Steam's settings go back to what they were.
+The Base FPS and Target sliders only offer values that fit the screen, like Steam's own slider. With VRR on in
+Steam, only Steam's frame limit is turned off; external displays are left alone (a box names the rates that
+fit). Same code as Decky Mango Limiter.
 
 | You use | Limit with | Steam's frame limit |
 |---|---|---|
