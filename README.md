@@ -19,6 +19,11 @@ from Steam for LSFG and LS1. It only has to be installed, not started: the plugi
    *Scaling* below, both start off. From then on the toggle,
    frame generation and most settings switch instantly while the game runs.
 
+Or turn a game on before you start it: **Manually activate for game** opens a list of the installed
+games (Steam and non-Steam, the most recently played first, with a search). Switch the game on there;
+it then needs no restart. The settings appear as usual once the game runs. Games with anti-cheat
+have to be allowed in the running game first.
+
 Under the toggle you see the game, whether frame generation and scaling are really active, the frame
 rates and the resolutions.
 
@@ -136,6 +141,8 @@ Needs git, curl, xz, Python 3, glslangValidator, CMake, Ninja, a C++20 compiler 
 - Frame pacer – lumen-tools (MIT)
 - [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader), its plugin template and
   `@decky/api` – Steam Deck Homebrew
+- [Decky LSFG-VK](https://github.com/xXJSONDeruloXx/decky-lsfg-vk) by Kurt Himebauch – how the list of
+  installed games is found (BSD-3-Clause)
 - [React Icons](https://github.com/react-icons/react-icons) with Google's Material Design icons
 
 ## License
