@@ -19,15 +19,16 @@ from Steam for LSFG and LS1. It only has to be installed, not started: the plugi
    *Scaling* below, both start off. From then on the toggle,
    frame generation and most settings switch instantly while the game runs.
 
-**OpenGL games:** LS Deck's frame generation is a Vulkan layer. A game that draws with OpenGL is
-noticed within seconds of its start and starts through Mesa's Zink (OpenGL on Vulkan) from its next
-start (`MESA_LOADER_DRIVER_OVERRIDE=zink` in front of LS Deck in its launch options): restart it once
-more. Zink costs a little performance.
-
 Or turn a game on before you start it: **Manually activate for game** opens a list of the installed
 games (Steam and non-Steam, the most recently played first, with a search). Switch the game on there;
 it then needs no restart. The settings appear as usual once the game runs. Games with anti-cheat
 have to be allowed in the running game first.
+
+**OpenGL games** are not supported: the frame generation layer works only with games that draw with
+Vulkan (Proton turns DirectX 9 to 12 into Vulkan, so most Windows games work). For an OpenGL game,
+switch its renderer in its graphics menu if it has one; Unity games often take `-force-d3d11` or
+`-force-vulkan` after `%command%` in their launch options. Decky Mango Limiter can still limit OpenGL
+games.
 
 Under the toggle you see the game, whether frame generation and scaling are really active, the frame
 rates and the resolutions.

@@ -380,11 +380,9 @@ def installed_games():
 # --- lumen-tools installed games (end) ---
 
 
-# --- lumen-tools game processes (begin) ---
-# How a running game draws (same block in LS Deck and Decky Smooth Frames; the Mango Limiter has the
-# same functions). Only the game's own processes count: Steam's, the runtime's, Proton's and Wine's
-# helpers do not draw it. Seen with Grand Mountain Adventure (Proton, OpenGL): Wine's explorer.exe
-# and xalia.exe load Vulkan on the side, the game itself draws with Wine's opengl32.
+# Proton's and Wine's helper programs (explorer.exe, xalia.exe and others) run with the game's
+# environment and load Vulkan on the side, so MAKO joins them too (seen with Grand Mountain
+# Adventure). They do not draw the game: their frame generation records do not count for it.
 _HELPER_NAMES = {"reaper", "wineserver", "python", "python3", "steam.exe", "explorer.exe", "services.exe",
                  "winedevice.exe", "plugplay.exe", "svchost.exe", "rpcss.exe", "tabtip.exe", "xalia.exe",
                  "conhost.exe", "start.exe", "rundll32.exe", "winemenubuilder", "wine", "wine64",
@@ -392,68 +390,17 @@ _HELPER_NAMES = {"reaper", "wineserver", "python", "python3", "steam.exe", "expl
 _HELPER_PREFIXES = ("srt-", "pv-", "steam-runtime", "pressure-vessel", "steamwebhelper", "gamescope")
 
 
-def steam_game_processes(appid):
-    """Process ids of the game (Steam starts it with SteamAppId / SteamGameId set)."""
-    keys = (f"SteamAppId={appid}".encode(), f"SteamGameId={appid}".encode())
-    pids = []
-    try:
-        names = os.listdir("/proc")
-    except OSError:
-        return pids
-    for d in names:
-        if not d.isdigit():
-            continue
-        try:
-            with open(f"/proc/{d}/environ", "rb") as fh:
-                env = fh.read().split(b"\0")
-        except OSError:
-            continue
-        if any(k in env for k in keys):
-            pids.append(int(d))
-    return pids
-
-
-def _proc_info(pid):
-    """(name, command line, mapped files) of a process, or None."""
+def _is_helper_process(pid):
     try:
         with open(f"/proc/{pid}/comm", "r", errors="replace") as fh:
             comm = fh.read().strip().lower()
         with open(f"/proc/{pid}/cmdline", "rb") as fh:
             cmd = fh.read().replace(b"\0", b" ").decode(errors="replace").lower()
-        with open(f"/proc/{pid}/maps", "r", errors="replace") as fh:
-            maps = fh.read()
     except OSError:
-        return None
-    return comm, cmd, maps
-
-
-def _is_helper(comm, cmd):
+        return False
     return (comm in _HELPER_NAMES or comm.startswith(_HELPER_PREFIXES) or "\\windows\\system32\\" in cmd
             or "xalia" in cmd)
 
-
-def game_drawers(pids):
-    """The game's own processes (without the helpers above): [(pid, command line, mapped files)]."""
-    out = []
-    for pid in pids:
-        info = _proc_info(pid)
-        if info and not _is_helper(info[0], info[1]):
-            out.append((pid, info[1], info[2]))
-    return out
-
-
-def graphics_apis(pids):
-    """(OpenGL in use, Vulkan in use) by the game's own processes, from the libraries they mapped.
-    Under Proton every Wine process maps libGL, so there OpenGL means Wine's opengl32."""
-    gl = vk = False
-    for _pid, cmd, maps in game_drawers(pids):
-        vk = vk or "libvulkan.so" in maps
-        if ".exe" in cmd:
-            gl = gl or "opengl32" in maps
-        else:
-            gl = gl or any(lib in maps for lib in ("libGLX", "libGL.so", "libEGL.so", "libOpenGL.so"))
-    return gl, vk
-# --- lumen-tools game processes (end) ---
 
 PLUGIN_NAME = "LS Deck"
 BUNDLE_DIR = os.path.join(decky.DECKY_PLUGIN_DIR, "bin", "engine")  # shipped inside the plugin ZIP
@@ -801,8 +748,6 @@ class Store:
                 "enabled": bool(g.get("enabled", True)),
                 "profile": sanitize_profile(raw_profile),
                 "changed": changed if isinstance(changed, (int, float)) else 0,
-                # the game draws with OpenGL: it starts through Mesa's Zink (OpenGL on Vulkan)
-                "zink": bool(g.get("zink", False)),
             }
         self.data["games"] = games
         # the plugin sets Steam's frame limit and refresh rate while frames are generated
@@ -939,7 +884,10 @@ export SMOOTH_FRAMES_DISABLE=1 DISABLE_AFMF=1
 # MAKO's per-second frame statistics for the live status; only slow presents above 250 ms are logged
 export MAKO_PRESENT_DIAGNOSTICS="${MAKO_PRESENT_DIAGNOSTICS:-1}"
 export MAKO_PRESENT_DIAGNOSTICS_THRESHOLD_MS="${MAKO_PRESENT_DIAGNOSTICS_THRESHOLD_MS:-250}"
-# MAKO logs to stderr; a plain file (no pipe) cannot stall the game. The last session's log is kept.
+# MAKO logs to stderr; a plain file (no pipe) cannot stall the game. The last three sessions' logs
+# are kept (<appid>.prev.log, .prev2.log, .prev3.log).
+[ -s "$STATUS_DIR/$appid.prev2.log" ] && mv -f "$STATUS_DIR/$appid.prev2.log" "$STATUS_DIR/$appid.prev3.log" 2>/dev/null
+[ -s "$STATUS_DIR/$appid.prev.log" ] && mv -f "$STATUS_DIR/$appid.prev.log" "$STATUS_DIR/$appid.prev2.log" 2>/dev/null
 [ -s "$STATUS_DIR/$appid.log" ] && mv -f "$STATUS_DIR/$appid.log" "$STATUS_DIR/$appid.prev.log" 2>/dev/null
 : > "$STATUS_DIR/$appid.log" 2>/dev/null && exec 2>>"$STATUS_DIR/$appid.log"
 exec "$LAUNCHER" "$@"
@@ -1080,6 +1028,8 @@ def _runtime_records(appid: str, since: int):
         if not _lock_held(path + ".lock"):
             continue  # left over from a game that has ended
         if _env_has(pid, appid):
+            if _is_helper_process(pid):
+                continue  # Proton's helpers (explorer.exe, xalia.exe) do not draw the game
             mine.append(rec)
         elif not os.path.exists(f"/proc/{pid}") and rec.get("updated_unix_ms", 0) >= since * 1000:
             # the game may see other process ids (container): live and newer than this session
@@ -1460,8 +1410,7 @@ class Plugin:
     def _game_view(self, appid: str) -> dict:
         g = self.store.data["games"].get(appid)
         return {"appid": appid, "enabled": bool(g and g["enabled"]), "profile": self.store.effective_profile(appid),
-                "compare": self.store.compare_active(appid), "anti_cheat_blocked": appid in self.store.blocked,
-                "zink": bool(g and g.get("zink"))}
+                "compare": self.store.compare_active(appid), "anti_cheat_blocked": appid in self.store.blocked}
 
     async def set_anti_cheat_allowed(self, appid, allowed: bool) -> dict:
         """The user allows this anti-cheat game (at their own risk) or leaves it untouched again.
@@ -1507,30 +1456,13 @@ class Plugin:
         return {"anti_cheat": await self._run(has_anti_cheat, appid),
                 "anti_cheat_allowed": await self._run(anti_cheat_allowed, appid)}
 
-    async def graphics(self, appid) -> dict:
-        """What the running game draws with (its own processes, see "lumen-tools game processes")."""
-        appid = valid_appid(appid)
-        pids = await self._run(steam_game_processes, appid)
-        gl, vk = await self._run(graphics_apis, pids) if pids else (False, False)
-        return {"running": bool(pids), "opengl": gl, "vulkan": vk}
-
-    async def set_zink(self, appid, on: bool) -> dict:
-        """The game draws with OpenGL: it starts through Zink (OpenGL on Vulkan), so that the Vulkan
-        frame generation layer can join it. Tested by the owner with Grand Mountain Adventure."""
-        appid = valid_appid(appid)
-        g = self.store.data["games"].get(appid)
-        if g is not None:
-            g["zink"] = bool(on)
-            await self._run(self.store.save)
-        return self._game_view(appid)
-
     async def get_game(self, appid) -> dict:
         return self._game_view(valid_appid(appid))
 
     async def set_game_enabled(self, appid, name: str, enabled: bool) -> dict:
         appid = valid_appid(appid)
         g = self.store.data["games"].setdefault(
-            appid, {"name": "", "enabled": False, "profile": copy.deepcopy(DEFAULT_PROFILE), "changed": 0, "zink": False}
+            appid, {"name": "", "enabled": False, "profile": copy.deepcopy(DEFAULT_PROFILE), "changed": 0}
         )
         g["name"] = str(name or g["name"])[:200]
         g["enabled"] = bool(enabled)
