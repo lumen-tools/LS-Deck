@@ -607,6 +607,7 @@ def compare_possible(game: dict) -> bool:
 # (base_fps_cap) stays 0, and MangoHud reads one settings file per game while the game runs.
 # Without MangoHud, MAKO's own pacer holds them, as before. Adaptive keeps MAKO's target.
 MANGOHUD_DIR = os.path.join(HOME, ".local", "share", "ls-deck", "mangohud")
+REALIGN_SECONDS = 0.6  # without MangoHud's limit when frame generation starts (see Plugin._realign)
 MANGOHUD_LAYER_DIRS = [
     "/usr/share/vulkan/implicit_layer.d",
     "/etc/vulkan/implicit_layer.d",
@@ -1339,7 +1340,67 @@ class Plugin:
             decky.logger.error(f"startup write failed: {err}")
         self._trimmer = asyncio.get_running_loop().create_task(self._trim_logs())
         self._telling = asyncio.get_running_loop().create_task(self._tell())
+        self._aligning = asyncio.get_running_loop().create_task(self._align())
         decky.logger.info(f"{PLUGIN_NAME} ready")
+
+    def _generating(self) -> dict:
+        """{appid: frame generation runs now} for every running game whose real frames MangoHud
+        holds (Fixed mode). Off while a Steam menu has focus (MAKO pauses generation then)."""
+        out = {}
+        for appid, g in list(self.store.data["games"].items()):
+            if appid in self.store.blocked or mangohud_limit(g) <= 0:
+                continue
+            sess = _read_session(appid)
+            if not sess or not sess.get("mangohud") or not _game_running(appid, sess):
+                continue
+            st = live_status(appid, 0, self.store.compare_active(appid))
+            out[appid] = st.get("state") == "active" and not st.get("menu_pause")
+        return out
+
+    def _realign(self, appid: str, why: str = "frame generation started"):
+        """The real frames lock onto the screen's refresh once more. MangoHud's limiter keeps its own
+        clock, the screen its own; both drift apart slowly, and a real frame close to a refresh
+        boundary lands now on one refresh, now on the next (an uneven graph for up to a minute,
+        seen after the start and after a Steam menu). For a moment without MangoHud's limit only the
+        presentation queue holds the game, which waits for the screen; MangoHud then reads its limit
+        again and counts from a frame that was in step with the screen (its limiter starts anew on
+        every reload)."""
+        g = self.store.data["games"].get(appid)
+        if not g:
+            return
+        limit = mangohud_limit(g)
+        method = sanitize_profile(g["profile"])["limit_method"]
+        path = mangohud_conf_path(appid)
+        write_in_place(path, mangohud_conf_text(0, method))
+        time.sleep(REALIGN_SECONDS)
+        g = self.store.data["games"].get(appid) or g  # the limit may have changed meanwhile
+        write_in_place(path, mangohud_conf_text(mangohud_limit(g), sanitize_profile(g["profile"])["limit_method"]))
+        decky.logger.info(f"game {appid}: real frames realigned to the screen, {why} (limit {limit}, {method})")
+
+    async def _align(self):
+        """Every half second: whenever frame generation starts after it was off (game start, back
+        from a Steam menu, Frame Generation or Compare switched on), the real frames are realigned
+        to the screen (see _realign), and once more 2 s later, when Gamescope has settled after a
+        menu. Only then: never in the middle of playing (owner's decision)."""
+        before = {}
+        due = {}  # appid -> monotonic time of the second realign after a start
+        while True:
+            await asyncio.sleep(0.5)
+            try:
+                now = await self._run(self._generating)
+                t = time.monotonic()
+                for appid, on in now.items():
+                    if on and not before.get(appid):
+                        await self._run(self._realign, appid, "frame generation started")
+                        due[appid] = t + 2.0
+                    elif not on:
+                        due.pop(appid, None)
+                    elif appid in due and t >= due[appid]:
+                        del due[appid]
+                        await self._run(self._realign, appid, "2 s after the start of frame generation")
+                before = now
+            except Exception as err:  # noqa: BLE001
+                decky.logger.error(f"realign: {err}")
 
     async def _trim_logs(self):
         # MAKO's statistics keep a running game's log growing, also while the panel is closed
@@ -1359,7 +1420,7 @@ class Plugin:
                 decky.logger.error(f"shared status: {err}")
 
     async def _unload(self):
-        for name in ("_trimmer", "_telling"):
+        for name in ("_trimmer", "_telling", "_aligning"):
             task = getattr(self, name, None)
             if task:
                 task.cancel()
@@ -1455,6 +1516,13 @@ class Plugin:
         appid = valid_appid(appid)
         return {"anti_cheat": await self._run(has_anti_cheat, appid),
                 "anti_cheat_allowed": await self._run(anti_cheat_allowed, appid)}
+
+    async def mango_limits(self, appid) -> bool:
+        """Whether Decky Mango Limiter limits this game now (its shared status). Its launch option
+        alone does not say so: it stays when the limit is turned off in the running game."""
+        appid = valid_appid(appid)
+        return any(e.get("plugin") == "mango-limiter" and (e.get("limit") or 0) > 0
+                   for e in await self._run(shared_game, "ls-deck", appid))
 
     async def get_game(self, appid) -> dict:
         return self._game_view(valid_appid(appid))
