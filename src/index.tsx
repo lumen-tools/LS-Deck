@@ -8,7 +8,7 @@ import {
   ToggleField,
   staticClasses,
 } from "@decky/ui";
-import { callable, definePlugin, routerHook, toaster } from "@decky/api";
+import { callable, definePlugin, toaster } from "@decky/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MdAutoAwesomeMotion } from "react-icons/md";
 import {
@@ -896,7 +896,6 @@ function Scaling({ profile, onChange }: { profile: Profile; onChange: (p: Profil
 // "Manually activate for game": turn LS Deck on in a game before it starts (no restart needed)
 // ---------------------------------------------------------------------------------------------
 
-const GAMES_ROUTE = "/ls-deck/games";
 
 // Turns LS Deck on or off in a game that does not need to run: the same as the toggle in a running
 // game (launch option and the game's settings), with the same checks first.
@@ -916,9 +915,10 @@ async function setGameFromList(g: ListedGame, on: boolean): Promise<string | nul
   return null;
 }
 
-function GamesRoute() {
+function GamesView({ onBack }: { onBack: () => void }) {
   return (
     <GamesPage
+      onBack={onBack}
       plugin="LS Deck"
       installed={() => installedGames()}
       enabledGames={async () => (await listGames()).filter((g) => g.enabled).map((g) => g.appid)}
@@ -928,7 +928,7 @@ function GamesRoute() {
   );
 }
 
-function Content() {
+function MainContent({ openGames }: { openGames: () => void }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [app, setApp] = useState<RunningApp | null>(currentApp());
   const [game, setGame] = useState<GameState | null>(null);
@@ -1223,7 +1223,7 @@ function Content() {
       )}
 
       <OpenGamesButton
-        route={GAMES_ROUTE}
+        onOpen={openGames}
         description={`Turn LS Deck on for a game before it starts: no restart needed. On in ${enabledCount} game${enabledCount === 1 ? "" : "s"}.`}
       />
 
@@ -1253,11 +1253,16 @@ function Content() {
   );
 }
 
+// The plugin's panel: its settings, or the list of "Manually activate for game" in the same panel.
+function Content() {
+  const [games, setGames] = useState(false);
+  return games ? <GamesView onBack={() => setGames(false)} /> : <MainContent openGames={() => setGames(true)} />;
+}
+
 export default definePlugin(() => {
   getStatus()
     .then((s) => startSteamSync(deckRates(s.deck_model)))
     .catch(() => startSteamSync(deckRates(null)));
-  routerHook.addRoute(GAMES_ROUTE, GamesRoute, { exact: true });
   return {
     name: "LS Deck",
     titleView: <div className={staticClasses.Title}>LS Deck</div>,
@@ -1265,7 +1270,6 @@ export default definePlugin(() => {
     icon: <MdAutoAwesomeMotion />,
     onDismount() {
       stopSteamSync();
-      routerHook.removeRoute(GAMES_ROUTE);
     },
   };
 });
