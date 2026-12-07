@@ -66,6 +66,8 @@ interface GameState {
   compare: boolean;
   // the game uses anti-cheat and is not allowed: LS Deck leaves it untouched
   anti_cheat_blocked?: boolean;
+  // the game draws with OpenGL and starts through Zink (OpenGL on Vulkan)
+  zink?: boolean;
 }
 
 interface GameEntry {
@@ -126,6 +128,8 @@ const getStatus = callable<[], Status>("get_status");
 const repairEngine = callable<[], { ok: boolean; error?: string }>("repair_engine");
 const getGame = callable<[string], GameState>("get_game");
 const setGameEnabled = callable<[string, string, boolean], GameState>("set_game_enabled");
+const graphicsOf = callable<[string], { running: boolean; opengl: boolean; vulkan: boolean }>("graphics");
+const setZink = callable<[string, boolean], GameState>("set_zink");
 const setGameProfile = callable<[string, Profile], GameState>("set_game_profile");
 const resetGameProfile = callable<[string], GameState>("reset_game_profile");
 const setCompare = callable<[string, boolean], GameState>("set_compare");
@@ -198,17 +202,21 @@ function escapeRe(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+// OpenGL games start through Mesa's Zink (OpenGL on Vulkan), so the Vulkan frame generation layer
+// can join them. It goes right in front of the wrapper and leaves with it.
+const ZINK = "MESA_LOADER_DRIVER_OVERRIDE=zink";
+
 function stripWrapper(opts: string, wrapper: string): string {
-  // "<wrapper> <appid> " directly in front of %command%, wherever the user put it
-  const re = new RegExp(`\\s*${escapeRe(wrapper)}\\s+\\d+(?=\\s+%command%)`, "g");
+  // "<wrapper> <appid> " directly in front of %command%, wherever the user put it (with Zink in front)
+  const re = new RegExp(`\\s*(?:${ZINK}\\s+)?${escapeRe(wrapper)}\\s+\\d+(?=\\s+%command%)`, "g");
   let out = opts.replace(re, " ").replace(/\s{2,}/g, " ").trim();
   if (out === "%command%") out = "";
   return out;
 }
 
-function addWrapper(opts: string, wrapper: string, appid: string): string {
+function addWrapper(opts: string, wrapper: string, appid: string, zink = false): string {
   const clean = stripWrapper(opts, wrapper);
-  const part = `${wrapper} ${appid} %command%`;
+  const part = `${zink ? ZINK + " " : ""}${wrapper} ${appid} %command%`;
   if (clean.includes("%command%")) return clean.replace("%command%", part);
   return clean ? `${part} ${clean}` : part;
 }
@@ -221,6 +229,7 @@ function hasWrapper(opts: string, wrapper: string): boolean {
 // Other tools that put frame generation or a MAKO layer into a game: only one per game.
 const OTHER_TOOLS: { match: string; name: string }[] = [
   { match: "smooth-frames-run", name: "Smooth Frames" },
+  { match: "decky-mango-limiter", name: "Mango Limiter" },
   { match: "mako-run", name: "MAKO" },
   { match: "mako-launch", name: "MAKO" },
   { match: "lsfg-vk", name: "lsfg-vk" },
@@ -232,10 +241,10 @@ function otherTool(opts: string): string | null {
 }
 
 
-async function applyLaunchOptions(appid: string, wrapper: string, enable: boolean): Promise<boolean> {
+async function applyLaunchOptions(appid: string, wrapper: string, enable: boolean, zink = false): Promise<boolean> {
   const shortcut = isShortcut(appid);
   const before = await readLaunchOptions(appid, shortcut);
-  const next = enable ? addWrapper(before, wrapper, appid) : stripWrapper(before, wrapper);
+  const next = enable ? addWrapper(before, wrapper, appid, zink) : stripWrapper(before, wrapper);
   if (next !== before) writeLaunchOptions(appid, shortcut, next);
   await new Promise((r) => setTimeout(r, 400));
   const after = await readLaunchOptions(appid, shortcut);
@@ -388,7 +397,7 @@ function describe(live: Live | null, enabled: boolean, launchOk: boolean): { ton
       return {
         tone: "red",
         title: "Not loaded",
-        detail: live.problem ?? "The game did not open a Vulkan swapchain with Lossless Scaling. OpenGL games and some launchers are not supported.",
+        detail: live.problem ?? "The game did not open a Vulkan swapchain with Lossless Scaling. An OpenGL game is switched to Zink (OpenGL on Vulkan) by itself: then restart it once more. Some launchers are not supported.",
       };
     case "preparing":
       return { tone: "yellow", title: "Preparing frame generation…", detail: live.problem ?? undefined };
@@ -909,7 +918,7 @@ async function setGameFromList(g: ListedGame, on: boolean): Promise<string | nul
     const tool = otherTool(await readLaunchOptions(g.appid, g.shortcut));
     if (tool) return `${tool} is on for this game. Turn it off there first – only one per game.`;
   }
-  const ok = await applyLaunchOptions(g.appid, status.wrapper, on);
+  const ok = await applyLaunchOptions(g.appid, status.wrapper, on, !!(await getGame(g.appid)).zink);
   if (!ok) return "could not change the launch options.";
   await setGameEnabled(g.appid, g.name, on);
   return null;
@@ -1042,7 +1051,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
     if (!app || !status) return;
     setToggling(true);
     try {
-      const ok = await applyLaunchOptions(app.appid, status.wrapper, on);
+      const ok = await applyLaunchOptions(app.appid, status.wrapper, on, !!game?.zink);
       setGame(await setGameEnabled(app.appid, app.name, on));
       setTimeout(async () => setLive(await getLiveStatus(app.appid)), 800);
       setLaunchOk(on ? ok : true);
@@ -1259,16 +1268,60 @@ function Content() {
   return games ? <GamesView onBack={() => setGames(false)} /> : <MainContent openGames={() => setGames(true)} />;
 }
 
+// After a game's start, also with the panel closed: a game with LS Deck on that draws with OpenGL
+// (the Vulkan layer cannot join it) starts through Zink from its next start. Tested by the owner
+// with Grand Mountain Adventure (Proton, OpenGL): frame generation then works.
+const zinkChecks = new Set<string>();
+async function checkOpenGL(appid: string): Promise<void> {
+  if (zinkChecks.has(appid)) return;
+  zinkChecks.add(appid);
+  try {
+    let seen = 0;
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const gr = await graphicsOf(appid);
+      if (!gr.running || gr.vulkan) return;
+      seen = gr.opengl ? seen + 1 : 0;
+      if (seen < 3) continue; // OpenGL and no Vulkan for a few seconds: decided
+      const g = await getGame(appid);
+      const status = await getStatus();
+      if (!g.enabled || g.zink) return;
+      await setZink(appid, true);
+      if (await applyLaunchOptions(appid, status.wrapper, true, true)) {
+        toaster.toast({ title: "LS Deck", body: `${appStore.GetAppOverviewByAppID(Number(appid))?.display_name || "This game"} uses OpenGL: restart it once more for frame generation (through Zink).` });
+      }
+      return;
+    }
+  } catch {
+    /* the game runs without frame generation */
+  } finally {
+    zinkChecks.delete(appid);
+  }
+}
+
 export default definePlugin(() => {
   getStatus()
     .then((s) => startSteamSync(deckRates(s.deck_model)))
     .catch(() => startSteamSync(deckRates(null)));
+  const lifetime = (window as any).SteamClient?.GameSessions?.RegisterForAppLifetimeNotifications?.(
+    async (n: { unAppID: number; bRunning: boolean }) => {
+      if (!n?.bRunning || !n.unAppID) return;
+      const appid = String(n.unAppID);
+      try {
+        const g = await getGame(appid);
+        if (g.enabled && !g.zink) checkOpenGL(appid);
+      } catch {
+        /* not ours */
+      }
+    },
+  );
   return {
     name: "LS Deck",
     titleView: <div className={staticClasses.Title}>LS Deck</div>,
     content: <Content />,
     icon: <MdAutoAwesomeMotion />,
     onDismount() {
+      lifetime?.unregister?.();
       stopSteamSync();
     },
   };

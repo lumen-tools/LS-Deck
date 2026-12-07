@@ -19,6 +19,11 @@ from Steam for LSFG and LS1. It only has to be installed, not started: the plugi
    *Scaling* below, both start off. From then on the toggle,
    frame generation and most settings switch instantly while the game runs.
 
+**OpenGL games:** LS Deck's frame generation is a Vulkan layer. A game that draws with OpenGL is
+noticed within seconds of its start and starts through Mesa's Zink (OpenGL on Vulkan) from its next
+start (`MESA_LOADER_DRIVER_OVERRIDE=zink` in front of LS Deck in its launch options): restart it once
+more. Zink costs a little performance.
+
 Or turn a game on before you start it: **Manually activate for game** opens a list of the installed
 games (Steam and non-Steam, the most recently played first, with a search). Switch the game on there;
 it then needs no restart. The settings appear as usual once the game runs. Games with anti-cheat
