@@ -1200,7 +1200,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
         onOpen={openGames}
         description={`Turn LS Deck on for a game before it starts: no restart needed. On in ${enabledCount} game${enabledCount === 1 ? "" : "s"}.`}
       />
-      <MangoFlatpakSection plugin="LS Deck" />
+      <MangoFlatpakSection />
 
         <PanelSection>
           <PanelSectionRow>
