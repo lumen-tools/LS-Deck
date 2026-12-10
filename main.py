@@ -108,10 +108,9 @@ def shared_remove(plugin):
     except OSError:
         pass
 
-# Anti-cheat: a game whose folder holds EasyAntiCheat, BattlEye or similar files is left untouched
-# by the plugins until the user allows it for that game, at their own risk (Vulkan layers like these
-# are common on Linux, but no anti-cheat promises to allow them). The allowance is shared by all
-# plugins: ~/.local/share/lumen-tools/deck/anti-cheat-ok/<appid>.
+# Anti-cheat: a game whose folder holds EasyAntiCheat, BattlEye or similar files gets a notice in the
+# plugins (Vulkan layers like these are common on Linux, but no anti-cheat promises to allow them).
+# Nothing is blocked: the user decides.
 ANTI_CHEAT_MARKERS = ("easyanticheat", "battleye", "beservice.exe", "beservice_x64.exe", "start_protected_game.exe",
                       "eaanticheat.gameservicelauncher.exe", "anticheat", "nprotect", "xigncode", "gameguard", "vgk.sys",
                       "mhypbase.dll")
@@ -187,49 +186,6 @@ def _scan_game(appid):
 def has_anti_cheat(appid):
     """True if the game's folder (up to 3 levels deep) holds files of a known anti-cheat."""
     return _scan_game(appid)["anti_cheat"]
-
-
-ANTI_CHEAT_OK_DIR = os.path.join(SHARED_DIR, "anti-cheat-ok")
-
-
-def anti_cheat_allowed(appid):
-    """The user allowed the plugins in this anti-cheat game (in any of them)."""
-    return os.path.exists(os.path.join(ANTI_CHEAT_OK_DIR, str(int(appid))))
-
-
-def anti_cheat_blocked(appid):
-    """The game uses anti-cheat and the user has not allowed the plugins in it: they leave it untouched."""
-    return has_anti_cheat(appid) and not anti_cheat_allowed(appid)
-
-
-def set_anti_cheat_allowed(appid, allowed):
-    path = os.path.join(ANTI_CHEAT_OK_DIR, str(int(appid)))
-    if allowed:
-        os.makedirs(ANTI_CHEAT_OK_DIR, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write("Allowed although the game uses anti-cheat, at the user's own risk.\n")
-        _shared_own(os.path.dirname(SHARED_DIR), SHARED_DIR, ANTI_CHEAT_OK_DIR, path)
-    else:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-
-
-def anti_cheat_allowed_games():
-    """The app ids of all anti-cheat games the user allowed."""
-    try:
-        return sorted(n for n in os.listdir(ANTI_CHEAT_OK_DIR) if n.isdigit())
-    except OSError:
-        return []
-
-
-def reset_anti_cheat():
-    """All anti-cheat games are left untouched again. Returns how many were allowed."""
-    games = anti_cheat_allowed_games()
-    for appid in games:
-        set_anti_cheat_allowed(appid, False)
-    return len(games)
 
 
 def game_frame_generation(appid):
@@ -712,8 +668,6 @@ class Store:
         self.data = {"games": {}, "steam_auto": True}
         # Compare (A/B): real frames only at the same limit, for the running session only
         self.compare = {}  # appid -> session start
-        # enabled games with anti-cheat the user has not allowed (written by write_config)
-        self.blocked = set()
 
     def compare_active(self, appid: str) -> bool:
         start = self.compare.get(appid)
@@ -773,12 +727,8 @@ class Store:
         ]
         if dll:
             parts.append(f"dll = {_toml_str(dll)}")
-        # games with anti-cheat the user has not allowed: nothing runs in them, the layer is not loaded
-        self.blocked = {a for a, g in self.data["games"].items() if g["enabled"] and anti_cheat_blocked(a)}
         mango = mangohud_layer() is not None
         for appid, g in sorted(self.data["games"].items()):
-            if appid in self.blocked:
-                g = {**g, "enabled": False, "profile": {**g["profile"], "scaling": "off"}}
             parts += ["", profile_to_toml(appid, g, bool(dll), self.compare_active(appid), mango).rstrip("\n")]
             if mango:
                 write_in_place(mangohud_conf_path(appid),
@@ -786,7 +736,7 @@ class Store:
         _write_if_changed(CONF_PATH, ("\n".join(parts) + "\n").encode("utf-8"))
         os.makedirs(GAMES_DIR, exist_ok=True)
         for appid, g in self.data["games"].items():
-            on = g["enabled"] and appid not in self.blocked
+            on = g["enabled"]
             _write_if_changed(os.path.join(GAMES_DIR, appid), b"1\n" if on else b"0\n")
             # the wrapper loads MangoHud in front of MAKO when this file names its settings
             marker = os.path.join(GAMES_DIR, appid + ".mangohud")
@@ -806,7 +756,7 @@ class Store:
         """LS Deck's part of the shared status: where it generates frames and holds the real ones."""
         games = {}
         for appid, g in self.data["games"].items():
-            if not g["enabled"] or appid in self.blocked:
+            if not g["enabled"]:
                 continue
             p = g["profile"]
             fg = p["fg"] == "lsfg"
@@ -1348,7 +1298,7 @@ class Plugin:
         holds (Fixed mode). Off while a Steam menu has focus (MAKO pauses generation then)."""
         out = {}
         for appid, g in list(self.store.data["games"].items()):
-            if appid in self.store.blocked or mangohud_limit(g) <= 0:
+            if mangohud_limit(g) <= 0:
                 continue
             sess = _read_session(appid)
             if not sess or not sess.get("mangohud") or not _game_running(appid, sess):
@@ -1411,7 +1361,7 @@ class Plugin:
 
     async def _tell(self):
         """Every 10 s: the shared status (the other plugins see LS Deck runs) and the files that decide
-        what runs in which game (an anti-cheat allowance may come from Decky Smooth Frames)."""
+        what runs in which game."""
         while True:
             await asyncio.sleep(10)
             try:
@@ -1471,25 +1421,7 @@ class Plugin:
     def _game_view(self, appid: str) -> dict:
         g = self.store.data["games"].get(appid)
         return {"appid": appid, "enabled": bool(g and g["enabled"]), "profile": self.store.effective_profile(appid),
-                "compare": self.store.compare_active(appid), "anti_cheat_blocked": appid in self.store.blocked}
-
-    async def set_anti_cheat_allowed(self, appid, allowed: bool) -> dict:
-        """The user allows this anti-cheat game (at their own risk) or leaves it untouched again.
-        Shared with Decky Smooth Frames. MAKO re-reads its configuration, so this applies in a running
-        game; the layer loads from the next start."""
-        appid = valid_appid(appid)
-        await self._run(set_anti_cheat_allowed, appid, bool(allowed))
-        await self._run(self.store.write_config)
-        return self._game_view(appid)
-
-    async def get_anti_cheat_allowed_count(self) -> int:
-        return len(await self._run(anti_cheat_allowed_games))
-
-    async def reset_anti_cheat(self) -> int:
-        """Every anti-cheat game is left untouched again (in all lumen-tools plugins)."""
-        n = await self._run(reset_anti_cheat)
-        await self._run(self.store.write_config)
-        return n
+                "compare": self.store.compare_active(appid)}
 
     async def set_compare(self, appid, on: bool) -> dict:
         """Compare (A/B): real frames only at the frame rate limit, for the running session."""
@@ -1512,10 +1444,9 @@ class Plugin:
         return await self._run(installed_games)
 
     async def game_check(self, appid) -> dict:
-        """Before a game is turned on from the list: whether it uses anti-cheat and the user allowed it."""
+        """Before a game is turned on from the list: whether it uses anti-cheat (for a notice)."""
         appid = valid_appid(appid)
-        return {"anti_cheat": await self._run(has_anti_cheat, appid),
-                "anti_cheat_allowed": await self._run(anti_cheat_allowed, appid)}
+        return {"anti_cheat": await self._run(has_anti_cheat, appid)}
 
     async def mango_limits(self, appid) -> bool:
         """Whether Decky Mango Limiter limits this game now (its shared status). Its launch option
@@ -1617,7 +1548,7 @@ class Plugin:
         limit x multiplier (Fixed), the target (Adaptive), the limit alone in Compare (as in the
         shared status). 0 in Fixed without a limit."""
         g = self.store.data["games"].get(appid)
-        if not g or not g["enabled"] or appid in self.store.blocked:
+        if not g or not g["enabled"]:
             return 0
         p = g["profile"]
         if p["fg"] != "lsfg":
@@ -1638,7 +1569,6 @@ class Plugin:
             st = await self._run(live_status, appid, g.get("changed", 0), self.store.compare_active(appid))
             st["anti_cheat"] = await self._run(has_anti_cheat, appid)
             st["external"] = await self._run(external_display)
-            st["anti_cheat_allowed"] = await self._run(anti_cheat_allowed, appid)
             # DeckGlass' shader in this game (it also runs on every generated frame)
             st["shader"] = next((g.get("shader") for g in await self._run(shared_game, "ls-deck", appid)
                                  if g.get("plugin") == "deckglass" and g.get("shader")), "")
