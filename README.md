@@ -106,6 +106,23 @@ scales instead and the status says so.
 Everything else Lossless Scaling offers (capture, cursor, cropping, render and GPU options) has no meaning
 on the Deck or is set automatically.
 
+## Recommended settings
+
+It depends on your screen:
+
+| Your screen | What to set |
+|---|---|
+| **No VRR** (Steam Deck) | Nothing else. The plugin sets the refresh rate that fits (e.g. 60 Hz for 30 → 60 FPS), and the sliders only offer frame rates that fit the screen. |
+| **VRR on** (e.g. ROG Ally, Legion Go, an external VRR monitor) | Turn on VRR in Steam (… → Performance). Any limit works; keep the frames on screen below the screen's highest refresh rate. |
+| **VRR off on purpose** (V-Sync instead) | As on the Deck: the frames on screen must fit the refresh rate exactly (e.g. 60 FPS at 120 Hz, 120 FPS at 240 Hz). On the built-in screen the plugin sets the refresh rate; on an external display set it yourself in Steam, the plugin shows which ones fit. |
+
+In every case:
+
+- **In-game V-Sync off.** On SteamOS, Gamescope already shows every frame without tearing; V-Sync in the game only adds latency.
+- **In-game frame limit off.** The plugin (or MangoHud) holds the real frames; two limiters work against each other.
+- **"Allow Tearing" off** in Steam (… → Performance).
+- **Steam's frame limit:** off while frames are generated (the plugin turns it off for you). With frame generation off (scaling only, or nothing), use Steam's frame limit.
+
 ## How it works
 
 The Vulkan part is the [MAKO Renderer](https://github.com/eugeniosegala/MAKO) layer (GPL-3.0-or-later),
