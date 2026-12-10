@@ -141,6 +141,26 @@ switch it on, through the launch option the plugin sets:
 Use only one frame generation tool per game (not together with Decky Smooth Frames, MAKO or lsfg-vk on
 the same game).
 
+## Flatpak apps (e.g. RetroDECK)
+
+Games that run inside a Flatpak app (RetroDECK, Heroic, …) only get MangoHud from Flathub's MangoHud extension, one
+version per Flatpak runtime (24.08, 25.08, …), and Flatpak does not install it with the apps. **MangoHud for Flatpak
+apps** (on by default, in the panel) takes care of it: when the plugin starts, it installs or updates MangoHud for every
+runtime version your Flatpak apps use and removes versions nothing uses any more. Nothing else is touched. Turned on in
+the panel, it checks at once and says what it did. The same switch is in Decky Mango Limiter, LS Deck and Decky Smooth
+Frames; one check is enough for all of them.
+
+By hand, in the desktop mode's terminal:
+
+```
+need=$(flatpak list --runtime --columns=application,branch | awk '$1=="org.freedesktop.Platform.GL.default"{sub(/-?extra$/,"",$2); print $2}' | sort -u)
+have=$(flatpak list --runtime --columns=application,branch | awk '$1=="org.freedesktop.Platform.VulkanLayer.MangoHud"{print $2}' | sort -u)
+for v in $need; do flatpak remote-info flathub org.freedesktop.Platform.VulkanLayer.MangoHud//$v >/dev/null 2>&1 && flatpak install -y --or-update flathub org.freedesktop.Platform.VulkanLayer.MangoHud//$v; done
+for v in $have; do echo "$need" | grep -qx "$v" || flatpak uninstall -y org.freedesktop.Platform.VulkanLayer.MangoHud//$v; done
+```
+
+In Flatpak apps this covers MangoHud's limit of the real frames; whether frame generation reaches into a Flatpak has not been tested.
+
 ## Uninstalling
 
 Press **Remove from all games** first: it removes the launch options. Then uninstall the plugin in Decky.
