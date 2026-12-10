@@ -21,8 +21,7 @@ from Steam for LSFG and LS1. It only has to be installed, not started: the plugi
 
 Or turn a game on before you start it: **Manually activate for game** opens a list of the installed
 games (Steam and non-Steam, the most recently played first, with a search). Switch the game on there;
-it then needs no restart. The settings appear as usual once the game runs. Games with anti-cheat
-have to be allowed in the running game first.
+it then needs no restart. The settings appear as usual once the game runs.
 
 **OpenGL games** are not supported: the frame generation layer works only with games that draw with
 Vulkan (Proton turns DirectX 9 to 12 into Vulkan, so most Windows games work). For an OpenGL game,
@@ -80,9 +79,10 @@ fit). Same code as Decky Mango Limiter.
 | A/B: real frames against frame generation | *Compare* | off |
 | Scaling only (or nothing) | Steam's frame limit | as you like |
 
-**Games with anti-cheat stay untouched** (EasyAntiCheat, BattlEye and others, found by their files in the
-game's folder): LS Deck stays off in them, with a warning. *Use anyway (at your own risk)* allows one game,
-remembered (also in Decky Smooth Frames); *Ignore all anti-cheat games again* takes every allowance back.
+**Games with anti-cheat get a notice** (EasyAntiCheat, BattlEye and others, found by their files in the
+game's folder): a yellow box under the toggle, and a message when you turn such a game on in the list.
+Nothing is blocked: LS Deck runs in them at your own risk, as an anti-cheat could take frame generation for a
+cheat, above all in online games.
 
 **With the other lumen-tools plugins:** Decky Smooth Frames and DeckGlass tell each other what they do in which
 game (`~/.local/share/lumen-tools/deck`). LS Deck and Smooth Frames are never on in the same game; with a
